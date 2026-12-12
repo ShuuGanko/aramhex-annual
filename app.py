@@ -278,11 +278,17 @@ class App(tk.Tk):
             self.after(120, self._drain)
 
     def _tick(self):
-        """只在「找客户端」这段没有真实百分比的阶段显示已等秒数，别把百分比盖掉。"""
-        if self._busy and self._marquee:
-            sec = time.time() - self._t_start
-            if sec >= 2:
-                self.pct.configure(text=f"已等 {sec:.0f}s")
+        """干活时：滚动条阶段显示已等秒数；同时检查后台线程是不是已死。"""
+        if self._busy:
+            th = getattr(self, "_thread", None)
+            if th is not None and not th.is_alive() and self._q.empty():
+                # 线程没了、队列也空了，说明它连异常都没抛出来。
+                # 不能让界面永远卡着——直接当成失败恢复。
+                self._q.put(("error", "后台任务意外结束（客户端可能在重启）。请重新点一次生成。"))
+            if self._marquee:
+                sec = time.time() - self._t_start
+                if sec >= 2:
+                    self.pct.configure(text=f"已等 {sec:.0f}s")
         self.after(500, self._tick)
 
     # ---------------- 动作 ----------------
@@ -309,7 +315,8 @@ class App(tk.Tk):
         self.pct.configure(text="")
         self.stage.configure(text="正在连接客户端…")
         self._marquee_on()
-        threading.Thread(target=self._worker, args=(riot_id,), daemon=True).start()
+        self._thread = threading.Thread(target=self._worker, args=(riot_id,), daemon=True)
+        self._thread.start()
 
     def _worker(self, riot_id: str):
         def prog(pct, label=""):
@@ -324,7 +331,9 @@ class App(tk.Tk):
             out, total = P.build(who["puuid"], who, out=OUT,
                                  log=lambda s: None, progress=prog)
             self._q.put(("done", out))
-        except Exception as e:                  # noqa: BLE001
+        except BaseException as e:              # noqa: BLE001
+            # 必须是 BaseException：SystemExit 等不属于 Exception，
+            # 漏掉的话线程会静默死掉，界面永远停在「生成中」。
             # 写一份详细日志，用户反馈时直接发这个文件就够了
             log_path = ""
             try:
@@ -339,7 +348,8 @@ class App(tk.Tk):
                 self._log_path = log_path
             except Exception:
                 self._log_path = ""
-            self._q.put(("error", str(e)))
+            msg = str(e).strip() or f"{type(e).__name__}（已记录到日志）"
+            self._q.put(("error", msg))
 
     def _finish(self, ok: bool, payload):
         self._busy = False

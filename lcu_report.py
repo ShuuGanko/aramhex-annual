@@ -86,6 +86,10 @@ LOCKFILE_CANDIDATES = [
 # 装在别处可以用环境变量指定：set LCU_LOCKFILE=D:\LOL\LeagueClient\lockfile
 
 
+class LcuError(RuntimeError):
+    """连不上客户端 / 拿不到数据。GUI 和命令行都当普通错误处理。"""
+
+
 # ---------------------------------------------------------------- LCU
 
 class Lcu:
@@ -261,7 +265,7 @@ def connect(explicit: str | None = None) -> Lcu:
         _write_cached_lcu(lcu)
         return lcu
     except ValueError as e:
-        raise SystemExit(
+        raise LcuError(
             f"没找到正在运行的英雄联盟客户端（{e}）。\n"
             "请先打开 LeagueClient/WeGame 并登录，再跑一次。")
 
@@ -303,7 +307,7 @@ def sgp_probe(lcu: Lcu, puuid: str) -> tuple[str, str]:
     """返回 (可用的 SGP 地址, accessToken)。挨个试，第一个 200 的就是本区。"""
     token = (lcu.get("/entitlements/v1/token") or {}).get("accessToken") or ""
     if not token:
-        raise SystemExit("拿不到 entitlements token，客户端可能没登录")
+        raise LcuError("拿不到 entitlements token，客户端可能没登录")
     ctx = _sgp_ctx()
     last = ""
     for base in SGP_SERVERS:
@@ -318,7 +322,7 @@ def sgp_probe(lcu: Lcu, puuid: str) -> tuple[str, str]:
             last = f"{base} → HTTP {e.code}"
         except Exception as e:
             last = f"{base} → {type(e).__name__}"
-    raise SystemExit(f"所有 SGP 地址都连不上（最后一次：{last}）")
+    raise LcuError(f"所有 SGP 地址都连不上（最后一次：{last}）")
 
 
 def sgp_page(base: str, token: str, puuid: str, start: int, count: int = 100) -> list[dict]:
@@ -336,7 +340,7 @@ def sgp_page(base: str, token: str, puuid: str, start: int, count: int = 100) ->
             if e.code not in (429, 500, 502, 503, 504):
                 raise
             time.sleep(1.2 * (attempt + 1))     # 限流：退一步再试
-    raise SystemExit(f"SGP 一直不响应（{last}），过几分钟再跑")
+    raise LcuError(f"SGP 一直不响应（{last}），过几分钟再跑")
 
 
 def _to_detail(game: dict) -> dict:
@@ -616,7 +620,7 @@ def aggregate(details: list[dict], puuid: str) -> dict:
     solo_rows = [r for r in rows if not r["party"]]
     n = len(rows)
     if not n:
-        raise SystemExit("这些对局里没有你的记录，检查账号是否匹配。")
+        raise LcuError("这些对局里没有你的记录，检查账号是否匹配。")
 
     wins = sum(r["win"] for r in rows)
     secs = sum(r["duration"] for r in rows)
