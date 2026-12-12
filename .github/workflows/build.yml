@@ -17,6 +17,12 @@ on:
 permissions:
   contents: write        # 上传 Release 附件需要
 
+# Windows runner 的默认代码页不是 UTF-8，Python 打印中文会 UnicodeEncodeError。
+# 这两个环境变量让 Python 全程用 UTF-8（PEP 540）。
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
 jobs:
   build:
     runs-on: windows-latest
@@ -49,11 +55,11 @@ jobs:
 
       - name: 自检（只查素材完整性，不渲染）
         run: |
-          python -c "import sys; sys.path.insert(0,'.'); import gen; from pathlib import Path; d=gen.AramData(Path('data'), Path('out/.ci')); icons=len(list((Path('data')/'augment_icons').glob('*.png'))); assert len(d.heroes)>100, 'heroes 数据不对'; assert icons>=300, f'图标只有 {icons} 个'; print(f'素材 OK：英雄 {len(d.heroes)}，海克斯图标 {icons}')"
-          python -c "import sys; sys.path.insert(0,'.'); import pages; print('pages 模块导入 OK')"
+          python -X utf8 -c "import sys; sys.path.insert(0,'.'); import gen; from pathlib import Path; d=gen.AramData(Path('data'), Path('out/.ci')); icons=len(list((Path('data')/'augment_icons').glob('*.png'))); assert len(d.heroes)>100, 'heroes data broken'; assert icons>=300, 'icons missing: %d' % icons; print('assets ok: heroes=%d icons=%d' % (len(d.heroes), icons))"
+          python -X utf8 -c "import sys; sys.path.insert(0,'.'); import pages; print('pages module ok')"
 
       - name: 打包
-        run: python build.py --version "${{ steps.ver.outputs.version }}"
+        run: python -X utf8 build.py --version "${{ steps.ver.outputs.version }}"
 
       - name: 确认产物
         shell: pwsh
