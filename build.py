@@ -1,7 +1,8 @@
 """一键打包：生成 exe → 组装 release 文件夹 → 打 zip。
 
 用法（在项目根目录）：
-    .venv\\Scripts\\python build.py
+    .venv\\Scripts\\python build.py                  # 用默认版本号
+    .venv\\Scripts\\python build.py --version v1.0.2  # 指定版本（GitHub Actions 会这样调）
 
 需要先装好依赖：
     python -m venv .venv
@@ -10,6 +11,8 @@
 
 from __future__ import annotations
 
+import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -18,11 +21,34 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NAME = "海斗年度报告"
-VERSION = "v1.0"
+DEFAULT_VERSION = "v1.0"
 DIST = HERE / "dist"
 RELEASE = HERE / "release"
-SHIP = RELEASE / NAME
-ZIP = RELEASE / f"{NAME}_{VERSION}.zip"
+
+VERSION_INFO_TEMPLATE = """VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=({a}, {b}, {c}, 0),
+    prodvers=({a}, {b}, {c}, 0),
+    mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        '080404B0',
+        [StringStruct('CompanyName', '秋雨雁行'),
+         StringStruct('FileDescription', '海斗年度报告 - 海克斯大乱斗年度总结生成器'),
+         StringStruct('FileVersion', '{ver}.0'),
+         StringStruct('InternalName', 'AramHexAnnual'),
+         StringStruct('LegalCopyright', 'Copyright (C) 2026 秋雨雁行'),
+         StringStruct('OriginalFilename', '海斗年度报告.exe'),
+         StringStruct('ProductName', '海斗年度报告'),
+         StringStruct('ProductVersion', '{ver}.0'),
+         StringStruct('Comments', 'By BiliBili:秋雨雁行')])
+    ]),
+    VarFileInfo([VarStruct('Translation', [2052, 1200])])
+  ]
+)
+"""
 
 
 def run(*args: str) -> None:
@@ -32,11 +58,31 @@ def run(*args: str) -> None:
         sys.exit(f"失败：{args[0]} 返回 {r.returncode}")
 
 
-def build_exe() -> None:
+def parse_version(raw: str) -> tuple[str, tuple[int, int, int]]:
+    """'v1.2.3' -> ('v1.2.3', (1, 2, 3))；没写的位补 0。"""
+    m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", raw or "")
+    if not m:
+        nums = (1, 0, 0)
+    else:
+        nums = tuple(int(x) if x else 0 for x in m.groups())  # type: ignore[assignment]
+    ver = f"v{nums[0]}.{nums[1]}.{nums[2]}"
+    return ver, nums
+
+
+def write_version_info(nums: tuple[int, int, int]) -> Path:
+    """按版本号重写 version_info.txt，exe 属性里就能看到正确版本。"""
+    path = HERE / "version_info.txt"
+    text = VERSION_INFO_TEMPLATE.format(a=nums[0], b=nums[1], c=nums[2],
+                                        ver=f"{nums[0]}.{nums[1]}.{nums[2]}")
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def build_exe(version_file: Path) -> None:
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
         "--name", NAME,
         "--icon", str(HERE / "app.ico"),
-        "--version-file", str(HERE / "version_info.txt"),
+        "--version-file", str(version_file),
         "--add-data", "data;data",
         "--add-data", f"{HERE / 'app.ico'};.",
         "--exclude-module", "numpy",
@@ -46,24 +92,36 @@ def build_exe() -> None:
         "app.py")
 
 
-def assemble() -> None:
+def assemble(version: str) -> Path:
+    ship = RELEASE / NAME
     if RELEASE.exists():
         shutil.rmtree(RELEASE)
-    (SHIP / "picture").mkdir(parents=True)
-    shutil.copy2(DIST / f"{NAME}.exe", SHIP / f"{NAME}.exe")
+    (ship / "picture").mkdir(parents=True)
+    shutil.copy2(DIST / f"{NAME}.exe", ship / f"{NAME}.exe")
     for txt in ("使用说明.txt", "致谢与许可.txt"):
         src = HERE / txt
         if src.is_file():
-            shutil.copy2(src, SHIP / txt)
+            shutil.copy2(src, ship / txt)
 
-    with zipfile.ZipFile(ZIP, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(SHIP.rglob("*")):
-            arc = Path(NAME) / path.relative_to(SHIP)
-            zf.write(path, str(arc)) if path.is_file() else None
+    zip_path = RELEASE / f"AramHex-Annual-{version}.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(ship.rglob("*")):
+            arc = Path(NAME) / path.relative_to(ship)
+            if path.is_file():
+                zf.write(path, str(arc))
         zf.writestr(f"{NAME}/picture/", "")      # 空目录也带上
+    return zip_path
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="打包海斗年度报告")
+    ap.add_argument("--version", default=DEFAULT_VERSION,
+                    help="版本号，如 v1.0.1（默认 v1.0）")
+    args = ap.parse_args(argv)
+
+    version, nums = parse_version(args.version)
+    print(f"版本：{version}  →  exe 属性 {nums[0]}.{nums[1]}.{nums[2]}.0")
+
     try:
         import PyInstaller  # noqa: F401
         import PIL           # noqa: F401
@@ -73,10 +131,11 @@ def main() -> int:
               "  .venv\\Scripts\\pip install -r requirements.txt pyinstaller")
         return 1
 
-    build_exe()
-    assemble()
-    size = ZIP.stat().st_size / 1048576
-    print(f"\n完成：{ZIP}  ({size:.1f} MB)")
+    vf = write_version_info(nums)
+    build_exe(vf)
+    zip_path = assemble(version)
+    size = zip_path.stat().st_size / 1048576
+    print(f"\n完成：{zip_path}  ({size:.1f} MB)")
     return 0
 
 

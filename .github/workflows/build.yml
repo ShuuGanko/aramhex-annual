@@ -1,0 +1,93 @@
+# 推一个 v 开头的标签（或在网页上手动触发），自动打包 exe 并发到 Release。
+# 打包必须在 Windows 上跑：PyInstaller 不能跨平台编译。
+
+name: 打包发版
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号，例如 v1.0.1（手动触发时用）"
+        required: true
+        default: "v1.0.1"
+
+permissions:
+  contents: write        # 上传 Release 附件需要
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: 确定版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ github.event.inputs.version }}"
+          if (-not $v) { $v = "${{ github.ref_name }}" }
+          if (-not $v) { $v = "v1.0" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "版本：$v"
+
+      - name: 自检（不打报告，只确认能加载素材和字体）
+        run: |
+          python -c "import sys; sys.path.insert(0,'.'); import gen; from pathlib import Path; d=gen.AramData(Path('data'), Path('out/.ci')); print('素材 OK：英雄', len(d.heroes), '海克斯图标', len(list((Path('data')/'augment_icons').glob('*.png')))); f=gen.Fonts(1.0); print('字体 OK')"
+
+      - name: 打包
+        run: python build.py --version "${{ steps.ver.outputs.version }}"
+
+      - name: 确认产物
+        shell: pwsh
+        run: |
+          Get-ChildItem release -Recurse | Select-Object Name, Length
+          $zip = Get-ChildItem release -Filter *.zip | Select-Object -First 1
+          if (-not $zip) { throw "没有生成 zip" }
+          if ($zip.Length -lt 10MB) { throw "zip 太小了：$($zip.Length) 字节" }
+          "zip 大小：{0:N1} MB" -f ($zip.Length/1MB)
+
+      - name: 发布到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.zip
+          name: 海斗年度报告 ${{ steps.ver.outputs.version }}
+          draft: false
+          prerelease: false
+          generate_release_notes: false
+          body: |
+            ## 海斗年度报告 ${{ steps.ver.outputs.version }}
+
+            输入游戏 ID，把你最近 1000 场「海克斯大乱斗」做成 23 张竖版图片报告。
+
+            ### 下载
+            见下方 **Assets** 里的 `AramHex-Annual-*.zip`（约 30 MB）——解压即用，不需要装 Python。
+
+            ### 怎么用
+            1. 先打开英雄联盟客户端（WeGame）并登录
+            2. 解压后双击 `海斗年度报告.exe`
+            3. 输入「名字#编号」，例如 `秋雨雁行#00000`
+            4. 等 1～2 分钟，报告在 `picture\名字#编号\` 里
+
+            > Windows 提示「已保护你的电脑」是因为没有数字签名，点「更多信息」→「仍要运行」即可。
+
+            ### 说明
+            - 数据来自本地客户端，只统计最近 1000 场对局
+            - 依赖非公开接口，客户端版本变动可能失效
+            - 非官方工具，与腾讯、Riot Games 无关
