@@ -15,3 +15,6 @@ run.log
 autogui.log
 error.log
 _shot.ps1
+
+# 打包时由 build.py 按 --version 生成
+version_info.txt
