@@ -1,5 +1,7 @@
 # 海斗年度报告
 
+**[⬇ 下载最新版](https://github.com/ShuuGanko/aramhex-annual/releases/latest)** —— 解压双击就能用，不需要装 Python
+
 把英雄联盟国服「海克斯大乱斗」的战绩，做成一册 **23 张竖版图片**的报告。
 
 输入 `名字#编号`，等一分钟，`picture\` 下面就多出一个文件夹，
@@ -16,6 +18,27 @@
 > 若遇到「已读取 0 局」或接口报错，多半是接口变了，欢迎提 issue。
 
 ![界面](docs/preview.png)
+
+---
+
+## 下载与使用
+
+1. 打开 **[Releases](https://github.com/ShuuGanko/aramhex-annual/releases/latest)**，下载 `AramHex-Annual-*.zip`（约 31 MB）
+2. 解压到任意目录
+3. **先打开英雄联盟客户端（WeGame）并登录**
+4. 双击 `海斗年度报告.exe`，输入「名字#编号」，点「生成报告」
+5. 等 1～2 分钟，图片在 `picture\名字#编号\` 里
+
+> Windows 提示「已保护你的电脑」是因为没有数字签名，点「更多信息」→「仍要运行」。
+
+## 更新记录
+
+| 版本 | 说明 |
+|---|---|
+| **v1.0.3** | 修复下载的 exe 连不上客户端（一直卡在「正在连接」）；改用 psutil 读端口，不再依赖 PowerShell |
+| v1.0.2 | 修复客户端未开启时界面**永久卡死**；错误提示更直白 |
+| v1.0.1 | 首个由 GitHub Actions 自动构建的版本；海克斯图标补齐到 320 个 |
+| v1.0 | 首个版本（图标不齐，已下架） |
 
 ---
 
@@ -41,7 +64,7 @@
 puuid
    ↓ SGP  GET /match-history-query/v1/products/lol/player/{puuid}/SUMMARY
          Authorization: Bearer <entitlements token>
-最近 1000 局 → 过滤 queueId=2400 → 聚合 → 排版 → 22 张 PNG
+最近 1000 局 → 过滤 queueId=2400 → 聚合 → 排版 → 23 张 PNG
 ```
 
 - 客户端必须是**运行中且已登录**的状态，凭证从客户端本地接口取
@@ -58,6 +81,7 @@ puuid
 海斗年度报告\
   海斗年度报告.exe
   使用说明.txt
+  致谢与许可.txt
   picture\        ← 报告生成在这里
 ```
 
@@ -80,11 +104,13 @@ python -m venv .venv
 ### 打包成 exe
 
 ```powershell
-.venv\Scripts\pip install pyinstaller
-.venv\Scripts\python -m PyInstaller --noconfirm --onefile --windowed `
-  --name "海斗年度报告" --icon app.ico --version-file version_info.txt `
-  --add-data "data;data" --add-data "app.ico;." app.py
+.venv\Scripts\pip install -r requirements.txt pyinstaller
+.venv\Scripts\python build.py --version v1.0.3
 ```
+
+产物在 `release/`：exe + 使用说明 + 打好的 zip。
+
+> 推送 `v*` 标签会触发 GitHub Actions 自动打包发版，见 `.github/workflows/build.yml`。
 
 ---
 
@@ -97,8 +123,11 @@ gen.py            单页渲染引擎（字体、图标、圆角卡片、渐变�
 lcu_report.py     数据层：LCU 连接、ID 解析、SGP 拉取、聚合
 branding.py       署名配置（改一个文件，界面和图片同时生效）
 data/             英雄/装备/海克斯的名称与图标（来源见 ATTRIBUTION.md）
+docs/             README 用的截图
 sample_stats.json 命令行演示用的假数据（虚构玩家，不是真实战绩）
-version_info.txt  exe 版本信息
+build.py          一键打包（支持 --version）
+使用说明.txt        随 exe 分发的用户手册
+致谢与许可.txt       随 exe 分发的引用声明
 licenses/         上游项目的许可证原文
 ```
 
