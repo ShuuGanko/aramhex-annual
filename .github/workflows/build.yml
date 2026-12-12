@@ -47,9 +47,10 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "版本：$v"
 
-      - name: 自检（不打报告，只确认能加载素材和字体）
+      - name: 自检（只查素材完整性，不渲染）
         run: |
-          python -c "import sys; sys.path.insert(0,'.'); import gen; from pathlib import Path; d=gen.AramData(Path('data'), Path('out/.ci')); print('素材 OK：英雄', len(d.heroes), '海克斯图标', len(list((Path('data')/'augment_icons').glob('*.png')))); f=gen.Fonts(1.0); print('字体 OK')"
+          python -c "import sys; sys.path.insert(0,'.'); import gen; from pathlib import Path; d=gen.AramData(Path('data'), Path('out/.ci')); icons=len(list((Path('data')/'augment_icons').glob('*.png'))); assert len(d.heroes)>100, 'heroes 数据不对'; assert icons>=300, f'图标只有 {icons} 个'; print(f'素材 OK：英雄 {len(d.heroes)}，海克斯图标 {icons}')"
+          python -c "import sys; sys.path.insert(0,'.'); import pages; print('pages 模块导入 OK')"
 
       - name: 打包
         run: python build.py --version "${{ steps.ver.outputs.version }}"
@@ -66,6 +67,7 @@ jobs:
       - name: 发布到 Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.version }}
           files: release/*.zip
           name: 海斗年度报告 ${{ steps.ver.outputs.version }}
           draft: false

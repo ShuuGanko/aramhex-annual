@@ -49,8 +49,13 @@ FONT_CANDIDATES = [
     r"C:\Windows\Fonts\NotoSansSC-VF.ttf",
     r"C:\Windows\Fonts\msyhbd.ttc",
     r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\simhei.ttf",
+    r"C:\Windows\Fonts\Deng.ttf",
+    r"C:\Windows\Fonts\simsun.ttc",
+    r"C:\Windows\Fonts\msyhl.ttc",
     "/System/Library/Fonts/PingFang.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 ]
 
 
@@ -65,20 +70,24 @@ class Fonts:
         self.regular = next((p for p in FONT_CANDIDATES if Path(p).is_file()), None)
         bold = r"C:\Windows\Fonts\msyhbd.ttc"
         self.bold_path = bold if (Path(bold).is_file() and self.regular and "VF" not in self.regular) else self.regular
-        if self.regular is None:
-            raise SystemExit("找不到中文字体，请把 FONT_CANDIDATES 改成系统里有的字体")
+        # 找不到中文字体不直接崩（英文系统/精简系统上很常见），
+        # 用 PIL 自带字体先跑，中文会变方块，但至少不会报错退出。
+        self.fallback = self.regular is None
 
     def get(self, size: float, weight: int = 400) -> ImageFont.FreeTypeFont:
         px = max(6, round(size * self.scale))
         key = (px, weight)
         if key not in self._cache:
-            path = self.regular if weight < 600 else self.bold_path
-            f = ImageFont.truetype(path, px)
-            if "VF" in path:                      # Noto Sans SC 可变字体
-                try:
-                    f.set_variation_by_axes([weight])
-                except Exception:
-                    pass
+            if self.fallback:
+                f = ImageFont.load_default()
+            else:
+                path = self.regular if weight < 600 else self.bold_path
+                f = ImageFont.truetype(path, px)
+                if "VF" in path:                      # Noto Sans SC 可变字体
+                    try:
+                        f.set_variation_by_axes([weight])
+                    except Exception:
+                        pass
             self._cache[key] = f
         return self._cache[key]
 
