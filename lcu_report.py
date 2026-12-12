@@ -266,8 +266,8 @@ def connect(explicit: str | None = None) -> Lcu:
         return lcu
     except ValueError as e:
         raise LcuError(
-            f"没找到正在运行的英雄联盟客户端（{e}）。\n"
-            "请先打开 LeagueClient/WeGame 并登录，再跑一次。")
+            "没找到正在运行的英雄联盟客户端。\n"
+            "请先打开 WeGame 并登录，等客户端完全启动（看到大厅界面）后再试。") from e
 
 
 def current_summoner(lcu: Lcu) -> dict:

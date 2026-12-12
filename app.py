@@ -381,11 +381,10 @@ class App(tk.Tk):
         else:
             messagebox.showerror(
                 "生成失败",
-                f"没能生成报告。\n\n原因：{payload}\n\n"
-                "常见情况：\n"
-                "· 客户端没登录\n"
+                f"{payload}\n\n"
+                "其他常见原因：\n"
                 "· 这个 ID 近期没打过海斗\n"
-                "· 网络连不上\n"
+                "· 网络连不上（可以去官网或看下代理）\n"
                 + (f"\n详细日志：{self._log_path}\n反馈时把这个文件发给我就行。"
                    if getattr(self, "_log_path", "") else ""))
 
