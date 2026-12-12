@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "season": {
+    "label": "2026 · 海斗专属报告",
+    "range": "2026.07 – 2026.12",
+    "mode": "海克斯大乱斗",
+    "brand": "ARAMHEX",
+    "page": "38 / 38"
+  },
+  "player": {
+    "name": "示例玩家",
+    "archetype": "输出型射手",
+    "subtitle": null
+  },
+  "stats": {
+    "games": 947,
+    "hours": 269,
+    "win_rate": 0.516,
+    "wins": 489,
+    "mmr": 1802,
+    "tier": "铂金",
+    "top_percentile": 0.27,
+    "kda": 4.23,
+    "kills": 13.1,
+    "deaths": 8.6,
+    "assists": 23.2,
+    "pentakills": 18,
+    "quadrakills": 84,
+    "longest_streak": 11,
+    "longest_streak_date": "10 月 28 日"
+  },
+  "relative": {
+    "damage_vs_lobby": 0.1,
+    "deaths_vs_lobby": -0.18,
+    "damage_taken_vs_lobby": 0.0,
+    "healing_vs_lobby": 0.0,
+    "kill_participation_vs_lobby": 0.0
+  },
+  "highlights": [
+    {
+      "kind": "hero",
+      "label": "本命",
+      "id": "800",
+      "detail": "35 局 63%"
+    },
+    {
+      "kind": "item",
+      "label": "招牌装备",
+      "id": "773031",
+      "detail": "259 局"
+    },
+    {
+      "kind": "augment",
+      "label": "最常拿",
+      "id": "1133",
+      "detail": "86 次"
+    }
+  ],
+  "tags": [
+    "英雄池深不见底",
+    "越打越强",
+    "有固定开黑搭子",
+    "五杀收割机"
+  ],
+  "_note": "虚构的演示数据，仅供 python gen.py 试跑；不是真实战绩"
+}

@@ -1,0 +1,17 @@
+# 虚拟环境与构建产物
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+release/
+
+# 运行产物
+out/
+.cache/
+assets/
+run.log
+autogui.log
+error.log
+_shot.ps1

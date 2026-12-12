@@ -1,0 +1,15 @@
+# 换行：源码和文档统一 LF，脚本保留 CRLF
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制：Git 不要尝试做文本比对或换行转换
+*.png binary
+*.ico binary
+*.jpg binary
+*.zip binary
+*.exe binary
+
+# 中文文件名别转义显示
+*.txt text working-tree-encoding=UTF-8
