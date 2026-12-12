@@ -110,20 +110,42 @@ class Lcu:
 
     @classmethod
     def from_process(cls) -> "Lcu":
-        """国服的 lockfile 不写入（实测 0 字节），只能从 LeagueClientUx.exe 的启动参数里取。
+        """从 LeagueClientUx.exe 的启动参数里取端口和 token。
 
-        打包成 --windowed 后没有控制台，子进程继承到的是无效句柄，PowerShell 会挂在
-        无效 stdin 上 —— 必须给 DEVNULL + CREATE_NO_WINDOW，否则界面 «生成中…» 永远不动。
+        优先用 psutil：直接读进程内存，毫秒级，**打包成 exe 后行为一致**。
+        以前只用 PowerShell，源码能跑、PyInstaller 包里却拿不到输出
+        （子进程环境不同），导致用户那边一直卡在「正在连接客户端」。
         """
+        # ---- 1) psutil（首选）----
+        try:
+            import psutil
+            for p in psutil.process_iter(["name"]):
+                try:
+                    name = (p.info.get("name") or "").lower()
+                    if name != "leagueclientux.exe":
+                        continue
+                    cmd = " ".join(p.cmdline())
+                except (psutil.AccessDenied, psutil.NoSuchProcess, OSError):
+                    continue
+                port = re.search(r"--app-port=(\d+)", cmd)
+                token = re.search(r"--remoting-auth-token=([\w-]+)", cmd)
+                pid = re.search(r"--app-pid=(\d+)", cmd)
+                if port and token:
+                    return cls(port.group(1), token.group(1),
+                               pid.group(1) if pid else str(p.pid))
+        except Exception:
+            pass          # 没装 psutil 或系统异常，继续用下面的兜底
+
+        # ---- 2) PowerShell（兜底）----
         import subprocess
         scripts = (
             "$p=Get-Process LeagueClientUx -ErrorAction SilentlyContinue | Select-Object -First 1;"
             "if($p){$p.CommandLine}",
             "Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\" | "
             "Select-Object -First 1 -ExpandProperty CommandLine",
+            "(Get-WmiObject Win32_Process -Filter \"Name='LeagueClientUx.exe'\").CommandLine",
         )
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        out = ""
         for script in scripts:
             try:
                 proc = subprocess.run(
@@ -133,14 +155,13 @@ class Lcu:
                 out = (proc.stdout or b"").decode("utf-8", "replace")
             except Exception:
                 continue
-            if "--app-port" in out:
-                break
-        port = re.search(r"--app-port=(\d+)", out)
-        token = re.search(r"--remoting-auth-token=([\w-]+)", out)
-        pid = re.search(r"--app-pid=(\d+)", out)
-        if not (port and token):
-            raise ValueError("拿不到客户端端口（客户端可能还在启动中）")
-        return cls(port.group(1), token.group(1), pid.group(1) if pid else "?")
+            port = re.search(r"--app-port=(\d+)", out)
+            token = re.search(r"--remoting-auth-token=([\w-]+)", out)
+            pid = re.search(r"--app-pid=(\d+)", out)
+            if port and token:
+                return cls(port.group(1), token.group(1), pid.group(1) if pid else "?")
+        raise ValueError("读不到客户端端口（客户端可能还在启动中）")
+
 
     def get(self, path: str, timeout: float = 25):
         req = urllib.request.Request(self.base + path, headers={
