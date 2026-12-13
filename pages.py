@@ -1102,15 +1102,30 @@ def page_augments(rp: Report, n, total, data, F) -> Page:
 
 def page_augment_wr(rp: Report, n, total, data, F) -> Page:
     rows = [(aid, rs) for aid, rs in rp.augments.items() if len(rs) >= 15]
+    if len(rows) < 3:
+        # 新号 / 打得少：降门槛，再不行就把所有拿过的拿来排
+        rows = [(aid, rs) for aid, rs in rp.augments.items() if len(rs) >= 5]
+    if len(rows) < 2:
+        rows = list(rp.augments.items())
     rows.sort(key=lambda kv: -sum(r["win"] for r in kv[1]) / len(kv[1]))
-    p = Page(n, total, "海克斯胜率", data, F)
-    p.title([("拿到这几个，", INK), ("基本就赢了", BLUE)], y=456, size=72)
-    p.draw_text((M, 540), f"只算拿过 15 次以上的（{len(rows)} 个），样本小的胜率不作数", 26, 500, MUTED_L)
 
-    # ---- 左赢右输：两列并排，一屏看完 ----
+    p = Page(n, total, "海克斯胜率", data, F)
+    if not rows:
+        p.title([("这一年的海克斯", INK), ("还不够统计", BLUE)], y=456, size=60)
+        p.draw_text((M, 580), "样本太少，多打几局再来看这个榜", 28, 500, MUTED)
+        p.footer(rp.span)
+        return p
+
+    p.title([("拿到这几个，", INK), ("基本就赢了", BLUE)], y=456, size=72)
+    threshold = 15 if len([1 for rs in rp.augments.values() if len(rs) >= 15]) >= 3 else 5
+    p.draw_text((M, 540), f"只算拿过 {threshold} 次以上的（{len(rows)} 个），样本小的胜率不作数",
+                26, 500, MUTED_L)
+
+    # 左赢右输：两列并排，数量不够就不画右边
     p.draw_text((M, 586), "拿到就赢", 26, 700, BLUE)
-    p.draw_text((COL_R, 586), "拿到就难", 26, 700, (226, 96, 88))
-    for i in range(4):
+    if len(rows) > 1:
+        p.draw_text((COL_R, 586), "拿到就难", 26, 700, (226, 96, 88))
+    for i in range(min(4, len(rows))):
         y = 620 + i * 112
         aid, rs = rows[i]
         wr = sum(r["win"] for r in rs) / len(rs)
@@ -1119,8 +1134,9 @@ def page_augment_wr(rp: Report, n, total, data, F) -> Page:
         p.draw_text((M + 96, y + 88), f"{len(rs)} 局", 22, 500, MUTED)
         p.draw_text((COL_R - 16, y + 58), f"{wr*100:.1f}%", 34, 900, BLUE, anchor="rs")
 
-        if i < 3:
-            aid2, rs2 = rows[-1 - i]
+        j = len(rows) - 1 - i
+        if i < 3 and j > i:          # 右边还没和左边重叠
+            aid2, rs2 = rows[j]
             wr2 = sum(r["win"] for r in rs2) / len(rs2)
             p.icon("augment", aid2, (COL_R, y), 78)
             p.draw_text((COL_R + 96, y + 50), rp.aug_name(aid2)[:7], 28, 700, INK)
@@ -1702,7 +1718,12 @@ def out_root() -> Path:
 def player_dir(base: Path, who: dict) -> Path:
     """picture 下面按「名字#编号」分文件夹，同名不同人也不会互相覆盖。"""
     name = f"{who.get('game_name') or '未知'}#{who.get('tag') or ''}"
-    name = re.sub(r'[\\/:*?"<>|]', "_", name).strip(". ") or "未知"
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip(". ") or "未知"
+    # Windows 单个路径总长上限 260。名字太长时截断，否则保存会失败。
+    if len(name) > 60:
+        tag = f"#{who.get('tag')}" if who.get("tag") else ""
+        keep = 60 - len(tag) - 3
+        name = (name[:max(1, keep)] + "..." + tag) if tag else name[:60]
     return Path(base) / name
 
 
@@ -1715,6 +1736,15 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
     限定天数反而会让「最近没怎么打」的用户拿到 0 局。
     """
     out = player_dir(out if out else out_root(), who)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise R.LcuError(
+            f"建不了输出目录：{out}\n\n"
+            "可能是：\n"
+            "· 程序放在没有写入权限的位置（如 C:\\Program Files）\n"
+            "· 磁盘满了或路径太长\n\n"
+            "建议把整个文件夹解压到桌面或 D 盘再试。") from e
 
     def tick(pct: int, label: str = "") -> None:
         if progress:
@@ -1788,10 +1818,16 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
     for i, (name, fn) in enumerate(pages, 1):
         img = fn(i, total)
         path = out / f"p{i:02d}-{name}.png"
-        if isinstance(img, Image.Image):
-            img.convert("RGB").save(path, quality=94)
-        else:
-            img.save(path)
+        try:
+            if isinstance(img, Image.Image):
+                img.convert("RGB").save(path, quality=94)
+            else:
+                img.save(path)
+        except OSError as e:
+            raise R.LcuError(
+                f"图片存不进去：{path.name}\n\n"
+                "可能是磁盘满了、或目录没有写入权限。\n"
+                f"（{e}）") from e
         files.append(path)
         log(f"  {i:02d}/{total} {name}")
         tick(62 + 34 * i / total, f"{i}/{total} {name}")

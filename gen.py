@@ -399,9 +399,11 @@ def render(card: dict, data: AramData, scale: float = 1.0) -> Image.Image:
         text(d, (S(W - M), y), f"{s['games']:,} 局总结", F.get(33, 700), BLUE, anchor="rs")
     d.rectangle([S(M), y + S(28), S(W - M), y + S(30)], fill=LINE)
 
-    # ---- 玩家名
+    # ---- 玩家名（太长就缩字号，不能画出图外）----
     y = S(1010)
-    text(d, (S(M), y), player.get("name", ""), F.get(46, 700), INK)
+    name = player.get("name", "") or ""
+    name_font = fit(d, name, F.get, S(W - M * 2), weight=700, start=46, floor=24)
+    text(d, (S(M), y), name, name_font, INK)
 
     # ---- 称号（自动缩放到版心宽度）
     arche = player.get("archetype") or derive_archetype(card.get("relative") or {})

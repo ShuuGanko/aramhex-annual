@@ -298,9 +298,28 @@ def current_summoner(lcu: Lcu) -> dict:
             "level": s.get("summonerLevel"), "icon": s.get("profileIconId")}
 
 
+# 从游戏里复制名字时经常带这些看不见的字符：零宽空格、方向控制符、BOM……
+# 不处理的话，名字会带着脏字符显示在报告上，或者直接查不到。
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad]")
+
+
+def normalize_riot_id(raw: str) -> str:
+    """把用户粘贴进来的 ID 洗干净。
+
+    - 去掉零宽字符 / 方向控制符 / BOM（从游戏里复制带来的）
+    - 全角＃、全角数字转半角（中文输入法常见）
+    - `#` 两边空格去掉
+    """
+    s = _INVISIBLE.sub("", raw or "")
+    s = s.replace("＃", "#").replace("\u3000", " ")
+    # 全角数字/字母 → 半角
+    s = "".join(chr(ord(c) - 0xFEE0) if "\uff01" <= c <= "\uff5e" else c for c in s)
+    return re.sub(r"\s*#\s*", "#", s).strip()
+
+
 def resolve_riot_id(lcu: Lcu, riot_id: str) -> dict:
     """「名字#编号」→ {game_name, tag, puuid}。国服走客户端的 alias/lookup（实测可用）。"""
-    s = (riot_id or "").strip().replace("＃", "#")
+    s = normalize_riot_id(riot_id)
     name, sep, tag = s.rpartition("#")
     if not sep or not name.strip() or not tag.strip():
         raise ValueError("请填「名字#编号」，例如：秋雨雁行#32682")
@@ -311,7 +330,8 @@ def resolve_riot_id(lcu: Lcu, riot_id: str) -> dict:
         raise ValueError(f"查不到这个 ID：{name}#{tag}（{e}）") from e
     if not d.get("puuid"):
         raise ValueError(f"查不到这个 ID：{name}#{tag}")
-    return {"game_name": d.get("gameName") or name.strip(), "tag": d.get("tagLine") or tag.strip(),
+    return {"game_name": _INVISIBLE.sub("", d.get("gameName") or name.strip()).strip(),
+            "tag": (d.get("tagLine") or tag.strip()).strip(),
             "puuid": d["puuid"], "level": d.get("summonerLevel"), "icon": d.get("profileIconId")}
 
 
@@ -394,7 +414,12 @@ def sgp_page(base: str, token: str, puuid: str, start: int, count: int = 100) ->
             if e.code not in (429, 500, 502, 503, 504):
                 raise
             time.sleep(1.2 * (attempt + 1))     # 限流：退一步再试
-    raise LcuError(f"SGP 一直不响应（{last}），过几分钟再跑")
+        except (urllib.error.URLError, OSError) as e:
+            # 断网 / 代理 / DNS 故障：这一页直接失败，由调用方决定怎么办
+            raise LcuError(
+                "连不上战绩服务器。\n\n"
+                "检查下网络（或者先关掉代理/VPN），然后重试。") from e
+    raise LcuError(f"战绩服务器一直不响应（{last}），过几分钟再跑")
 
 
 def _to_detail(game: dict) -> dict:
