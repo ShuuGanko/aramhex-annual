@@ -325,10 +325,15 @@ def _sgp_ctx() -> ssl.SSLContext:
 
 
 def sgp_probe(lcu: Lcu, puuid: str) -> tuple[str, str]:
-    """返回 (可用的 SGP 地址, accessToken)。挨个试，第一个 200 的就是本区。"""
+    """返回 (可用的 SGP 地址, accessToken)。
+
+    注意：这里只用来验证 token 可用。**选节点不能只看状态码** ——
+    所有节点对任何 puuid 都返回 200，但不是本大区的节点 games 是空的。
+    真正找节点用 sgp_find_base()。
+    """
     token = (lcu.get("/entitlements/v1/token") or {}).get("accessToken") or ""
     if not token:
-        raise LcuError("拿不到 entitlements token，客户端可能没登录")
+        raise LcuError("客户端在跑，但拿不到登录凭证。可能是刚启动还没加载完，等几秒再试。")
     ctx = _sgp_ctx()
     last = ""
     for base in SGP_SERVERS:
@@ -336,7 +341,7 @@ def sgp_probe(lcu: Lcu, puuid: str) -> tuple[str, str]:
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
                                                    "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+            with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
                 if r.status == 200:
                     return base, token
         except urllib.error.HTTPError as e:
@@ -344,6 +349,34 @@ def sgp_probe(lcu: Lcu, puuid: str) -> tuple[str, str]:
         except Exception as e:
             last = f"{base} → {type(e).__name__}"
     raise LcuError(f"所有 SGP 地址都连不上（最后一次：{last}）")
+
+
+def sgp_find_base(token: str, puuid: str) -> str:
+    """找出**真正有这个玩家数据**的节点（SGP 按大区分区存储）。
+
+    所有节点对任何 puuid 都回 200，但非本区的节点 games 是空数组。
+    所以必须看 games 长度 —— 以前只看状态码，跨区玩家（如广州区用户被 hn10 接走）
+    就永远显示「没有海斗记录」。
+    """
+    ctx = _sgp_ctx()
+    fallback = ""
+    for base in SGP_SERVERS:
+        url = f"{base}/match-history-query/v1/products/lol/player/{puuid}/SUMMARY?startIndex=0&count=5"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
+                                                   "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+                if r.status != 200:
+                    continue
+                games = (json.loads(r.read() or b"{}") or {}).get("games") or []
+                if games:
+                    host = base.split("//")[1].split(":")[0]
+                    _log(f"数据在 {host}")
+                    return base
+                fallback = fallback or base
+        except Exception:
+            continue
+    return fallback
 
 
 def sgp_page(base: str, token: str, puuid: str, start: int, count: int = 100) -> list[dict]:
@@ -410,40 +443,61 @@ def fetch_sgp(lcu: Lcu, puuid: str, *, days: int | None, max_games: int,
             return blob["games"], blob.get("base", ""), blob.get("scanned", 0)
 
     base, token = sgp_probe(lcu, puuid)
+    # 关键：按大区找对节点。固定用探测到的第一个节点会让跨区玩家永远是空数据。
+    base = sgp_find_base(token, puuid) or base
     _log(f"SGP：{base}")
-    cutoff = (datetime.now(CST) - timedelta(days=days)).timestamp() * 1000 if days else None
-    out: list[dict] = []
-    seen: set[str] = set()
-    start = 0
-    total_scanned = 0
-    while len(out) < max_games:
-        page = sgp_page(base, token, puuid, start, 100)
-        if not page:
-            break
-        started_older = False
-        for g in page:
-            total_scanned += 1
-            j = g.get("json") or {}
-            created = j.get("gameCreation") or 0
-            if cutoff and created and created < cutoff:
-                started_older = True
-            if not is_kiwi_game(g):
-                continue
-            mid = (g.get("metadata") or {}).get("match_id") or j.get("gameId")
-            if mid in seen:
-                continue
-            seen.add(mid)
-            out.append(g)
-        _log(f"扫到 {total_scanned} 局，收下海斗 {len(out)} 局…")
-        if on_progress:
-            try:
-                on_progress(total_scanned)
-            except Exception:
-                pass
-        if started_older or len(page) < 100:
-            break
-        start += 100
-        time.sleep(0.2)                      # 别把 SGP 打限流
+
+    def crawl(cutoff: int | None) -> tuple[list[dict], int]:
+        """翻页拉取。cutoff=None 时不按时间砍。"""
+        out: list[dict] = []
+        seen: set[str] = set()
+        start = 0
+        scanned = 0
+        modes: dict[str, int] = {}
+        while len(out) < max_games:
+            page = sgp_page(base, token, puuid, start, 100)
+            if not page:
+                break
+            older = False
+            for g in page:
+                scanned += 1
+                j = g.get("json") or {}
+                created = j.get("gameCreation") or 0
+                # 记一份模式分布，万一 0 局能看出“他到底在玩什么”
+                key = f"{j.get('gameMode')}/q{j.get('queueId')}"
+                modes[key] = modes.get(key, 0) + 1
+                if cutoff and created and created < cutoff:
+                    older = True
+                    continue
+                if not is_kiwi_game(g):
+                    continue
+                mid = (g.get("metadata") or {}).get("match_id") or j.get("gameId")
+                if mid in seen:
+                    continue
+                seen.add(mid)
+                out.append(g)
+            _log(f"扫到 {scanned} 局，收下海斗 {len(out)} 局…")
+            if on_progress:
+                try:
+                    on_progress(scanned)
+                except Exception:
+                    pass
+            if older or len(page) < 100:
+                break
+            start += 100
+            time.sleep(0.2)
+        if not out and modes:
+            top = sorted(modes.items(), key=lambda kv: -kv[1])[:6]
+            _log("没扫到海斗，这人的模式分布：" + "，".join(f"{k} {v}局" for k, v in top))
+        return out, scanned
+
+    # 先按天数拉；一局都没有就放宽到不限时间再试一次。
+    # 用户可能有段时间没打，或者天数限制把唯一的几局海斗砍掉了。
+    out, total_scanned = crawl((datetime.now(CST) - timedelta(days=days)).timestamp() * 1000 if days else None)
+    if not out and days:
+        _log(f"最近 {days} 天没扫到海斗，放宽到全部 {SGP_WINDOW} 局再试…")
+        out, total_scanned = crawl(None)
+
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps({"base": base, "scanned": total_scanned, "games": out,
                                 "window": SGP_WINDOW}, ensure_ascii=False), encoding="utf-8")

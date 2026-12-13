@@ -1707,9 +1707,12 @@ def player_dir(base: Path, who: dict) -> Path:
 
 
 def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit: int = 4000,
-          days: int | None = 365, refresh: bool = False, log=print, progress=None) -> tuple[Path, int]:
-    """拉数据 → 出 22 页 → 总览图。GUI 和命令行共用。
-    progress(percent, label)：给界面画进度条用，0-100。
+          days: int | None = None, refresh: bool = False, log=print, progress=None) -> tuple[Path, int]:
+    """拉数据 → 出 23 页 → 总览图。GUI 和命令行共用。
+
+    days=None：不按天数过滤，直接用 SGP 给的最近 1000 局。
+    报告的日期跨度取自实际数据，不会因为跨年而不准；
+    限定天数反而会让「最近没怎么打」的用户拿到 0 局。
     """
     out = player_dir(out if out else out_root(), who)
 
@@ -1734,7 +1737,12 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
     tick(58, "汇总数据")
     details = [R._to_detail(g) for g in games]
     if not details:
-        raise RuntimeError("这些对局里没有海斗记录，换个账号或稍后再试")
+        raise R.LcuError(
+            f"扫了 {scanned} 局，没找到海克斯大乱斗。\n\n"
+            "可能是：\n"
+            "· 这个账号最近没打过海斗（只统计客户端给的最近 1000 局）\n"
+            "· 打的是极地大乱斗/匹配/排位，不是「海克斯大乱斗」\n"
+            "· 客户端刚重启过，数据没加载完（重开客户端再试）")
     agg = R.aggregate(details, puuid)
     data = gen.AramData(HERE / "data", HERE / "assets")
     card = R.build_card(agg, who, known_items=set(data._item_icons))
@@ -1809,7 +1817,8 @@ def main(argv=None) -> int:
         pass
     ap = argparse.ArgumentParser(description="海斗年度总结 · 多页图片报告")
     ap.add_argument("--riot-id", help="名字#编号；不填就用客户端当前登录的账号")
-    ap.add_argument("--days", type=int, default=365)
+    ap.add_argument("--days", type=int, default=None,
+                    help="只统计最近 N 天（默认不限，直接用客户端给的最近 1000 局）")
     ap.add_argument("--limit", type=int, default=4000)
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--out", default=None)
