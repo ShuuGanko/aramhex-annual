@@ -52,7 +52,12 @@ os.environ.setdefault("ARAMHEX_IMG_CACHE", str(CACHE / "img"))
 
 import lcu_report as R      # noqa: E402
 import pages as P           # noqa: E402
+import single_instance      # noqa: E402
 from branding import CREDIT, CREDIT_SIZE_IN_APP   # noqa: E402
+
+APP_TITLE = "海斗年度报告"
+MUTEX = "AramHexAnnual-GUI"
+MUTEX_BUSY = "AramHexAnnual-Busy"   # 生成过程中持有，防止第二个实例开跑
 
 R.CACHE_DIR = CACHE
 
@@ -439,4 +444,23 @@ if __name__ == "__main__":
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+
+    # 单实例：已有窗口就提到前台，不开第二个
+    if not single_instance.acquire(MUTEX, wait_ms=300):
+        if single_instance.focus_existing(APP_TITLE):
+            sys.exit(0)
+        try:
+            import tkinter as _tk
+            from tkinter import messagebox as _mb
+            _r = _tk.Tk()
+            _r.withdraw()
+            tip = "程序已经在运行了（可能在后台，看看任务栏）。"
+            if single_instance.denied:
+                tip = "已经有一个以管理员身份运行的程序了。\n先用那个，或者把它关掉再开这个。"
+            _mb.showinfo("海斗年度报告", tip)
+            _r.destroy()
+        except Exception:
+            pass
+        sys.exit(0)
+
     App().mainloop()

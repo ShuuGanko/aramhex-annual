@@ -463,9 +463,17 @@ def fetch_sgp(lcu: Lcu, puuid: str, *, days: int | None, max_games: int,
     if not refresh and cache.is_file():
         age = datetime.now().timestamp() - cache.stat().st_mtime
         if age < 3600:
-            blob = json.loads(cache.read_text(encoding="utf-8"))
-            _log(f"用缓存：{len(blob['games'])} 局（{age/60:.0f} 分钟前），加 --refresh 重新拉")
-            return blob["games"], blob.get("base", ""), blob.get("scanned", 0)
+            try:
+                blob = json.loads(cache.read_text(encoding="utf-8"))
+                _log(f"用缓存：{len(blob['games'])} 局（{age/60:.0f} 分钟前），加 --refresh 重新拉")
+                return blob["games"], blob.get("base", ""), blob.get("scanned", 0)
+            except (ValueError, KeyError):
+                # 缓存写坏了（并发/断电/磁盘满）：删掉重新拉，不让用户卡在这
+                _log("缓存文件损坏，重新拉…")
+                try:
+                    cache.unlink()
+                except OSError:
+                    pass
 
     base, token = sgp_probe(lcu, puuid)
     # 关键：按大区找对节点。固定用探测到的第一个节点会让跨区玩家永远是空数据。
@@ -524,8 +532,18 @@ def fetch_sgp(lcu: Lcu, puuid: str, *, days: int | None, max_games: int,
         out, total_scanned = crawl(None)
 
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps({"base": base, "scanned": total_scanned, "games": out,
-                                "window": SGP_WINDOW}, ensure_ascii=False), encoding="utf-8")
+    # 原子写入：先写 .tmp 再替换，避免并发/中途退出留下半个文件
+    tmp = cache.with_name(cache.name + f".{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps({"base": base, "scanned": total_scanned, "games": out,
+                                   "window": SGP_WINDOW}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(cache)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        _log("缓存写不进去（磁盘满或没权限），本次结果照常用")
     return out, base, total_scanned
 
 
