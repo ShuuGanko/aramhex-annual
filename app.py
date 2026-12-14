@@ -235,6 +235,14 @@ class App(tk.Tk):
         if ok:
             self.dot.itemconfigure(self.dot_id, fill=GREEN)
             self.client_label.configure(text="已检测到英雄联盟客户端", fg=SOFT)
+        elif R.load_token():
+            # 客户端没开，但之前登录过、凭证还没过期：也能查
+            left = R.token_seconds_left()
+            hrs = left / 3600
+            txt = (f"客户端没开（用之前的登录凭证，还能用 {hrs:.1f} 小时）" if hrs >= 1
+                   else f"客户端没开（之前的登录凭证还能用 {left // 60} 分钟）")
+            self.dot.itemconfigure(self.dot_id, fill=(214, 168, 74))
+            self.client_label.configure(text=txt, fg=MUTED)
         else:
             self.dot.itemconfigure(self.dot_id, fill=FAINT)
             self.client_label.configure(text="没检测到客户端（请先打开 WeGame 并登录）", fg=MUTED)
@@ -311,10 +319,10 @@ class App(tk.Tk):
         if "#" not in riot_id.replace("＃", "#"):
             messagebox.showwarning("格式不对", f"要带上编号，例如 {PLACEHOLDER}")
             return
-        if not self._check_client() and not self.auto:
+        if not self._check_client() and not self.auto and not R.load_token():
             messagebox.showerror("没有检测到客户端",
-                                 "请先打开英雄联盟客户端（WeGame）并登录。\n"
-                                 "报告的数据要通过客户端读取，客户端没开就查不到战绩。")
+                                 "请先打开英雄联盟客户端（WeGame）并登录一次。\n"
+                                 "（登录一次之后，不关客户端也能查一阵；凭证过期后可再开一次）")
             return
 
         self._busy = True
@@ -335,6 +343,12 @@ class App(tk.Tk):
             prog(2, "正在连接客户端…（客户端刚重启过的话要重新读一次端口）")
             lcu = R.connect()
             prog(8, "已连上客户端，正在解析 ID…")
+        except R.LcuError:
+            # 客户端没开：用之前存下的凭证继续（能查到凭证过期）
+            lcu = None
+            tok_left = R.token_seconds_left()
+            prog(8, f"客户端没开，用之前的登录凭证（还能用 {tok_left // 3600} 小时）…")
+        try:
             who = R.resolve_riot_id(lcu, riot_id)
             prog(10, f"已找到 {who['game_name']}#{who['tag']}，开始读取战绩")
             out, total = P.build(who["puuid"], who, out=OUT,

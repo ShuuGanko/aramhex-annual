@@ -1766,7 +1766,10 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
                 pass
 
     tick(4, "连接客户端")
-    lcu = R.connect()
+    try:
+        lcu = R.connect()
+    except R.LcuError:
+        lcu = None      # 客户端没开：用缓存的凭证继续
     R.LOG = log                      # 让数据层的进度也走同一个出口
     tick(8, "正在读取战绩…")
 
@@ -1874,11 +1877,16 @@ def main(argv=None) -> int:
     ap.add_argument("--width", type=int, default=W)
     a = ap.parse_args(argv)
 
-    lcu = R.connect()
+    try:
+        lcu = R.connect()
+    except R.LcuError:
+        lcu = None       # 客户端没开：用缓存凭证 + 缓存过的 ID
     if a.riot_id:
         who = R.resolve_riot_id(lcu, a.riot_id)
-    else:
+    elif lcu is not None:
         who = R.current_summoner(lcu)
+    else:
+        raise SystemExit("客户端没开，必须用 --riot-id 指定 ID（且这个 ID 以前查过）")
     print(f"账号：{who['game_name']}#{who['tag']}")
     out, total = build(who["puuid"], who, out=Path(a.out) if a.out else None, width=a.width,
                        limit=a.limit, days=a.days, refresh=a.refresh)

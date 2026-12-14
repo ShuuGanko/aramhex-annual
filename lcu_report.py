@@ -211,6 +211,95 @@ def _cache_file() -> Path:
     return (Path(CACHE_DIR) if CACHE_DIR else HERE / "out") / "lcu.json"
 
 
+def _cred_dir() -> Path:
+    d = Path(CACHE_DIR) if CACHE_DIR else HERE / "out"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# ---------------------------------------------------------------- 凭证缓存
+# 客户端开着时把 entitlements token 存下来（JWT，带 exp）。
+# 客户端关掉后，在 token 过期前还能拿它直接请求 SGP。
+
+def _token_file() -> Path:
+    return _cred_dir() / "sgp-token.json"
+
+
+def _alias_file() -> Path:
+    return _cred_dir() / "alias-cache.json"
+
+
+def _jwt_exp(tok: str) -> int:
+    """读 JWT 里的 exp（过期时间，秒）。解不开就当 0（不可用）。"""
+    try:
+        payload = tok.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        return int(json.loads(base64.urlsafe_b64decode(payload)).get("exp") or 0)
+    except Exception:
+        return 0
+
+
+def save_token(tok: str) -> None:
+    try:
+        _token_file().write_text(json.dumps({"token": tok, "exp": _jwt_exp(tok)}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_token() -> str | None:
+    """缓存里还有效的 entitlements token；没有/过期返回 None。"""
+    try:
+        d = json.loads(_token_file().read_text(encoding="utf-8"))
+        if d.get("exp", 0) > time.time() + 60:
+            return d["token"]
+    except Exception:
+        pass
+    return None
+
+
+def token_seconds_left() -> int:
+    """缓存的 token 还能用多久（秒）；没有就返回 0。"""
+    try:
+        d = json.loads(_token_file().read_text(encoding="utf-8"))
+        return max(0, int(d.get("exp", 0) - time.time()))
+    except Exception:
+        return 0
+
+
+def _load_aliases() -> dict:
+    try:
+        return json.loads(_alias_file().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_alias(key: str, who: dict) -> None:
+    try:
+        d = _load_aliases()
+        d[key.lower()] = who
+        _alias_file().write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def entitlements_token(lcu: "Lcu | None") -> str:
+    """拿 SGP 用的 accessToken：客户端开着就现拿并存起来；没开就用缓存的。"""
+    if lcu is not None:
+        try:
+            tok = (lcu.get("/entitlements/v1/token") or {}).get("accessToken") or ""
+            if tok:
+                save_token(tok)
+                return tok
+        except Exception:
+            pass
+    tok = load_token()
+    if tok:
+        return tok
+    raise LcuError(
+        "没有可用的登录凭证。\n"
+        "请先打开英雄联盟客户端（WeGame）并登录一次（之后关掉客户端也能再查一阵）。")
+
+
 def _pid_alive(pid) -> bool:
     try:
         pid = int(pid)
@@ -317,12 +406,27 @@ def normalize_riot_id(raw: str) -> str:
     return re.sub(r"\s*#\s*", "#", s).strip()
 
 
-def resolve_riot_id(lcu: Lcu, riot_id: str) -> dict:
-    """「名字#编号」→ {game_name, tag, puuid}。国服走客户端的 alias/lookup（实测可用）。"""
+def resolve_riot_id(lcu: "Lcu | None", riot_id: str) -> dict:
+    """「名字#编号」→ {game_name, tag, puuid}。
+
+    客户端开着：走客户端的 alias/lookup，查到后把 puuid 存进缓存。
+    客户端关着：只能查之前查过的 ID（用缓存里的映射）。
+    """
     s = normalize_riot_id(riot_id)
     name, sep, tag = s.rpartition("#")
     if not sep or not name.strip() or not tag.strip():
         raise ValueError("请填「名字#编号」，例如：秋雨雁行#32682")
+    key = f"{name.strip()}#{tag.strip()}"
+
+    if lcu is None:
+        cached = _load_aliases().get(key.lower())
+        if cached and cached.get("puuid"):
+            return dict(cached)
+        raise ValueError(
+            f"客户端没开，查不了新的 ID：{name}#{tag}\n\n"
+            "· 之前开客户端查过的 ID 还能直接查（缓存的）\n"
+            "· 新 ID 要先打开 WeGame 登录一次")
+
     q = urllib.parse.urlencode({"gameName": name.strip(), "tagLine": tag.strip()})
     try:
         d = lcu.get(f"/lol-summoner/v1/alias/lookup?{q}") or {}
@@ -330,9 +434,11 @@ def resolve_riot_id(lcu: Lcu, riot_id: str) -> dict:
         raise ValueError(f"查不到这个 ID：{name}#{tag}（{e}）") from e
     if not d.get("puuid"):
         raise ValueError(f"查不到这个 ID：{name}#{tag}")
-    return {"game_name": _INVISIBLE.sub("", d.get("gameName") or name.strip()).strip(),
-            "tag": (d.get("tagLine") or tag.strip()).strip(),
-            "puuid": d["puuid"], "level": d.get("summonerLevel"), "icon": d.get("profileIconId")}
+    who = {"game_name": _INVISIBLE.sub("", d.get("gameName") or name.strip()).strip(),
+           "tag": (d.get("tagLine") or tag.strip()).strip(),
+           "puuid": d["puuid"], "level": d.get("summonerLevel"), "icon": d.get("profileIconId")}
+    _save_alias(key, who)
+    return who
 
 
 # ---------------------------------------------------------------- SGP
@@ -344,16 +450,15 @@ def _sgp_ctx() -> ssl.SSLContext:
     return ctx
 
 
-def sgp_probe(lcu: Lcu, puuid: str, on_try=None) -> tuple[str, str]:
+def sgp_probe(lcu: "Lcu | None", puuid: str, on_try=None) -> tuple[str, str]:
     """返回 (可用的 SGP 地址, accessToken)。
 
     注意：这里只用来验证 token 可用。**选节点不能只看状态码** ——
     所有节点对任何 puuid 都返回 200，但不是本大区的节点 games 是空的。
     真正找节点用 sgp_find_base()。
+    lcu 可以是 None（客户端没开）——那时用缓存的 token。
     """
-    token = (lcu.get("/entitlements/v1/token") or {}).get("accessToken") or ""
-    if not token:
-        raise LcuError("客户端在跑，但拿不到登录凭证。可能是刚启动还没加载完，等几秒再试。")
+    token = entitlements_token(lcu)
     ctx = _sgp_ctx()
     last = ""
     for i, base in enumerate(SGP_SERVERS, 1):
