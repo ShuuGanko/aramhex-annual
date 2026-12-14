@@ -204,13 +204,18 @@ class Report:
 
     # ---- 趣味统计 ----
     def flash_split(self) -> tuple[int, int]:
-        """F 键闪现 / D 键闪现的局数（召唤师技能 4 = 闪现）。"""
+        """F 键闪现 / D 键闪现的局数（召唤师技能 4 = 闪现）。
+
+        ⚠ 注意映射：spell1Id 是 **D 键**（左边），spell2Id 是 **F 键**（右边）。
+        Riot Match-V5 里 summoner1Id = D、summoner2Id = F，旧的 spell1Id/spell2Id 同样。
+        之前弄反了，把 F 闪的人统计到 D 闪去了。
+        """
         f = d = 0
         for r in self.rows:
             s1, s2 = r.get("spells") or (None, None)
-            if s1 == 4:
+            if s2 == 4:          # spell2Id = F 键
                 f += 1
-            elif s2 == 4:
+            elif s1 == 4:        # spell1Id = D 键
                 d += 1
         return f, d
 
@@ -353,8 +358,12 @@ class Report:
         rs = self.heroes[hid]
         d: dict = {"games": len(rs), "win": sum(r["win"] for r in rs) / max(1, len(rs))}
         d["kda"] = (sum(r["kills"] + r["assists"] for r in rs) / max(1, sum(r["deaths"] for r in rs)))
-        best = max(rs, key=lambda r: r["kills"] + r["assists"])
+        # 「打得最好」= KDA 最高的一局（赢的局优先）。
+        # 以前按 kills+assists 总和选，会选到杀得多但送了 15 个的那种局。
+        pool = [r for r in rs if r["win"]] or rs
+        best = max(pool, key=lambda r: ((r["kills"] + r["assists"]) / max(1, r["deaths"]), r["damage"]))
         d["best"] = best
+        d["best_kda"] = (best["kills"] + best["assists"]) / max(1, best["deaths"])
         d["items"] = Counter(i for r in rs for i in set(r["items"][:6]) if i).most_common(3)
         d["augments"] = Counter(a for r in rs for a in r["augments"]).most_common(3)
         d["first"] = rs[0]["at"]
@@ -557,13 +566,16 @@ def page_totals(rp: Report, n, total, data, F) -> Page:
         (rst(rp.agg["wins"]), "场", "胜场", "", BLUE),
         (f"{rp.agg['win_rate']*100:.1f}", "%", "胜率", "", BLUE),
         (str(rp.agg["champions_used"]), "个", "用过的英雄", "", BLUE),
-        (str(len(rp.augments)), "种", "拿过的海克斯", "", INK),
         (rst(t["kills"]), "次", "击杀", "", INK),
         (rst(t["assists"]), "次", "助攻", "", INK),
         (f"{rp.agg['kda']:.2f}", "", "场均 KDA", f"{rp.agg['kills']}/{rp.agg['deaths']}/{rp.agg['assists']}", INK),
         (f"{t['damage']/10000:.0f}", "万", "造成伤害", f"承伤 {t['taken']/10000:.0f} 万", INK),
+        (f"{(rp.agg.get('damage_share') or 0)*100:.1f}", "%", "场均伤害占比", "你占全队的比例", BLUE),
+        (f"{(rp.agg.get('turnover') or 0)*100:.0f}", "%", "伤转率", "伤害 ÷ 金币", BLUE),
         (f"{t['heal']/10000:.1f}", "万", "治疗量", "", INK),
-    ], top=700, row_h=236, value_size=76)
+        (str(len(rp.augments)), "种", "拿过的海克斯", "", INK),
+        (f"{rp.avg_min:.0f}", "分钟", "平均一局", "", INK),
+    ], top=690, row_h=196, value_size=68)
 
     # ---- 每局多长 ----
     p.rule(1480)
@@ -627,8 +639,8 @@ def page_main_hero(rp: Report, n, total, data, F) -> Page:
     p.draw_text((M, 1150), f"{b['at']:%Y 年 %m 月 %d 日}", 27, 500, MUTED)
     p.draw_text((M, 1230), f"{b['kills']} / {b['deaths']} / {b['assists']}", 54, 900,
                 BLUE if b["win"] else (226, 96, 88))
-    p.draw_text((M + 420, 1230), f"{b['damage']/10000:.1f} 万伤害　"
-                                 f"{'赢' if b['win'] else '输'}", 26, 500, INK_SOFT)
+    p.draw_text((M + 420, 1230), f"KDA {d['best_kda']:.1f}　{b['damage']/10000:.1f} 万伤害　"
+                                 f"{'赢' if b['win'] else '输'}", 25, 500, INK_SOFT)
 
     # ---- 出装 ----
     p.rule(1300)
@@ -1763,7 +1775,8 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
         tick(8 + min(47, scanned / 1000 * 47), f"已读取 {scanned} 局")
 
     games, base, scanned = R.fetch_sgp(lcu, puuid, days=days, max_games=limit,
-                                       refresh=refresh, on_progress=on_page)
+                                       refresh=refresh, on_progress=on_page,
+                                       on_stage=lambda msg: tick(8, msg))
     tick(58, "汇总数据")
     details = [R._to_detail(g) for g in games]
     if not details:

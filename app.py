@@ -265,6 +265,7 @@ class App(tk.Tk):
                 kind, payload = self._q.get_nowait()
                 if kind == "progress":
                     pct, label = payload
+                    self._pct = pct
                     if pct > 2:
                         self._marquee_off()
                         self.bar["value"] = pct
@@ -283,17 +284,20 @@ class App(tk.Tk):
             self.after(120, self._drain)
 
     def _tick(self):
-        """干活时：滚动条阶段显示已等秒数；同时检查后台线程是不是已死。"""
+        """干活时：显示已等秒数（任何百分比下都要显示，不然用户以为卡死了）。
+        同时检查后台线程是不是已死。"""
         if self._busy:
             th = getattr(self, "_thread", None)
             if th is not None and not th.is_alive() and self._q.empty():
                 # 线程没了、队列也空了，说明它连异常都没抛出来。
                 # 不能让界面永远卡着——直接当成失败恢复。
                 self._q.put(("error", "后台任务意外结束（客户端可能在重启）。请重新点一次生成。"))
-            if self._marquee:
-                sec = time.time() - self._t_start
-                if sec >= 2:
+            sec = time.time() - self._t_start
+            if sec >= 3:
+                if self._marquee:
                     self.pct.configure(text=f"已等 {sec:.0f}s")
+                else:
+                    self.pct.configure(text=f"{getattr(self, '_pct', 0)}% · 已等 {sec:.0f}s")
         self.after(500, self._tick)
 
     # ---------------- 动作 ----------------

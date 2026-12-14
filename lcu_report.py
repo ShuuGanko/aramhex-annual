@@ -344,7 +344,7 @@ def _sgp_ctx() -> ssl.SSLContext:
     return ctx
 
 
-def sgp_probe(lcu: Lcu, puuid: str) -> tuple[str, str]:
+def sgp_probe(lcu: Lcu, puuid: str, on_try=None) -> tuple[str, str]:
     """返回 (可用的 SGP 地址, accessToken)。
 
     注意：这里只用来验证 token 可用。**选节点不能只看状态码** ——
@@ -356,12 +356,17 @@ def sgp_probe(lcu: Lcu, puuid: str) -> tuple[str, str]:
         raise LcuError("客户端在跑，但拿不到登录凭证。可能是刚启动还没加载完，等几秒再试。")
     ctx = _sgp_ctx()
     last = ""
-    for base in SGP_SERVERS:
+    for i, base in enumerate(SGP_SERVERS, 1):
+        if on_try:
+            try:
+                on_try(i, len(SGP_SERVERS))
+            except Exception:
+                pass
         url = f"{base}/match-history-query/v1/products/lol/player/{puuid}/SUMMARY?startIndex=0&count=1"
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
                                                    "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+            with urllib.request.urlopen(req, timeout=8, context=ctx) as r:
                 if r.status == 200:
                     return base, token
         except urllib.error.HTTPError as e:
@@ -371,7 +376,7 @@ def sgp_probe(lcu: Lcu, puuid: str) -> tuple[str, str]:
     raise LcuError(f"所有 SGP 地址都连不上（最后一次：{last}）")
 
 
-def sgp_find_base(token: str, puuid: str) -> str:
+def sgp_find_base(token: str, puuid: str, on_try=None) -> str:
     """找出**真正有这个玩家数据**的节点（SGP 按大区分区存储）。
 
     所有节点对任何 puuid 都回 200，但非本区的节点 games 是空数组。
@@ -380,12 +385,17 @@ def sgp_find_base(token: str, puuid: str) -> str:
     """
     ctx = _sgp_ctx()
     fallback = ""
-    for base in SGP_SERVERS:
+    for i, base in enumerate(SGP_SERVERS, 1):
+        if on_try:
+            try:
+                on_try(i, len(SGP_SERVERS))
+            except Exception:
+                pass
         url = f"{base}/match-history-query/v1/products/lol/player/{puuid}/SUMMARY?startIndex=0&count=5"
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
                                                    "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+            with urllib.request.urlopen(req, timeout=8, context=ctx) as r:
                 if r.status != 200:
                     continue
                 games = (json.loads(r.read() or b"{}") or {}).get("games") or []
@@ -431,6 +441,7 @@ def _to_detail(game: dict) -> dict:
             "win", "kills", "deaths", "assists", "pentaKills", "quadraKills",
             "tripleKills", "doubleKills", "largestKillingSpree",
             "totalDamageDealtToChampions", "totalDamageTaken", "totalHeal",
+            "goldEarned",
             "magicDamageDealtToChampions", "physicalDamageDealtToChampions",
             "totalTimeCrowdControlDealt", "longestTimeSpentLiving",
             "playerAugment1", "playerAugment2", "playerAugment3",
@@ -458,7 +469,16 @@ def is_kiwi_game(game: dict) -> bool:
 
 
 def fetch_sgp(lcu: Lcu, puuid: str, *, days: int | None, max_games: int,
-              refresh: bool = False, on_progress=None) -> tuple[list[dict], str, int]:
+              refresh: bool = False, on_progress=None, on_stage=None) -> tuple[list[dict], str, int]:
+    def stage(msg: str) -> None:
+        """阶段提示：日志 + 界面。卡住时用户能看到卡在哪一步。"""
+        _log(msg)
+        if on_stage:
+            try:
+                on_stage(msg)
+            except Exception:
+                pass
+
     cache = (Path(CACHE_DIR) if CACHE_DIR else HERE / "out") / f"sgp-cache-{puuid[:8]}-{days or 'all'}.json"
     if not refresh and cache.is_file():
         age = datetime.now().timestamp() - cache.stat().st_mtime
@@ -475,9 +495,12 @@ def fetch_sgp(lcu: Lcu, puuid: str, *, days: int | None, max_games: int,
                 except OSError:
                     pass
 
-    base, token = sgp_probe(lcu, puuid)
+    stage("正在连接战绩服务器…")
+    base, token = sgp_probe(lcu, puuid, on_try=lambda i, n: stage(f"连接战绩服务器 {i}/{n}…"))
     # 关键：按大区找对节点。固定用探测到的第一个节点会让跨区玩家永远是空数据。
-    base = sgp_find_base(token, puuid) or base
+    stage("已连上，正在查找你的大区…")
+    base = sgp_find_base(token, puuid,
+                         on_try=lambda i, n: stage(f"查找大区 {i}/{n}…")) or base
     _log(f"SGP：{base}")
 
     def crawl(cutoff: int | None) -> tuple[list[dict], int]:
@@ -673,14 +696,14 @@ def aggregate(details: list[dict], puuid: str) -> dict:
         # 开黑搭子：同队的玩家，按 同局数 累计
         my_team = me.get("teamId")
         won = bool(st.get("win"))
+        mates_here = []
         for p in (d.get("participants") or []):
-            mates_here = []
             pid = p.get("puuid")
             if not pid or pid == puuid or p.get("teamId") != my_team:
                 continue
+            mates_here.append(pid)
             row = partners.setdefault(pid, {"name": p.get("name") or "", "games": 0, "wins": 0,
                                             "champions": Counter()})
-            mates_here.append(pid)
             row["games"] += 1
             row["wins"] += int(won)
             if p.get("championId"):
@@ -688,6 +711,13 @@ def aggregate(details: list[dict], puuid: str) -> dict:
         magic = int(st.get("magicDamageDealtToChampions") or 0)
         phys = int(st.get("physicalDamageDealtToChampions") or 0)
         dtype = _dtype(st)
+        # 伤害占比（全队）与伤转率（伤害 / 金币）
+        my_dmg = int(st.get("totalDamageDealtToChampions") or 0)
+        team_dmg = sum(int((p.get("stats") or {}).get("totalDamageDealtToChampions") or 0)
+                       for p in (d.get("participants") or []) if p.get("teamId") == my_team)
+        share = (my_dmg / team_dmg) if team_dmg else None
+        gold = int(st.get("goldEarned") or 0)
+        turnover = (my_dmg / gold) if gold else None
         # 队友奇葩出装：同队、流派跟「这个英雄普遍打法」不符，或几乎没出装备
         for p in (d.get("participants") or []):
             if p is me or p.get("puuid") == puuid or p.get("teamId") != my_team:
@@ -718,6 +748,7 @@ def aggregate(details: list[dict], puuid: str) -> dict:
             "taken": int(st.get("totalDamageTaken") or 0),
             "heal": int(st.get("totalHeal") or 0),
             "magic": magic, "phys": phys, "dtype": dtype,
+            "share": share, "gold": gold, "turnover": turnover,
             "spells": (me.get("spell1Id"), me.get("spell2Id")),
             "cc": int(st.get("totalTimeCrowdControlDealt") or 0),
             "life": int(st.get("longestTimeSpentLiving") or 0),
@@ -781,6 +812,11 @@ def aggregate(details: list[dict], puuid: str) -> dict:
         "items": item_count,
         "augments": aug_count,
         "avg_damage": round(sum(r["damage"] for r in rows) / n),
+        "damage_share": (round(sum(r["share"] for r in rows if r["share"] is not None)
+                               / max(1, sum(1 for r in rows if r["share"] is not None)), 4)
+                         if any(r["share"] is not None for r in rows) else None),
+        "turnover": (round(sum(r["damage"] for r in rows) / sum(r["gold"] for r in rows), 3)
+                     if sum(r["gold"] for r in rows) else None),
         "relative": {k: round(sum(v) / len(v), 4) for k, v in ratios.items() if v},
         "baseline": baseline,
         "mates": mates,
