@@ -178,7 +178,8 @@ class Report:
         for r in rows:
             for a in r["augments"]:
                 self.augments[str(a)].append(r)
-        self.items = Counter(str(i) for r in rows for i in set(r["items"]) if i)
+        # 只统计前 6 格（第 7 格是饰品位的赘罗小吃）
+        self.items = Counter(str(i) for r in rows for i in set(r["items"][:6]) if i)
         self.rarity = Counter()
         for a in self.augments:
             rar = (data.augments.get(a) or {}).get("rarity")

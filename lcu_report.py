@@ -801,6 +801,18 @@ def aggregate(details: list[dict], puuid: str) -> dict:
         # 开黑搭子：同队的玩家，按 同局数 累计
         my_team = me.get("teamId")
         won = bool(st.get("win"))
+
+        # 参团：和同队其他人比 (击杀 + 助攻)，之前漏了这项导致「团战发动机」永远选不出来
+        team = [p for p in (d.get("participants") or []) if p.get("teamId") == my_team]
+        my_ka = (st.get("kills") or 0) + (st.get("assists") or 0)
+        others_ka = [((p.get("stats") or {}).get("kills") or 0)
+                     + ((p.get("stats") or {}).get("assists") or 0)
+                     for p in team if p.get("puuid") != puuid]
+        if others_ka:
+            avg_ka = sum(others_ka) / len(others_ka)
+            if avg_ka:
+                ratios["kill_participation_vs_lobby"].append(my_ka / avg_ka - 1)
+
         mates_here = []
         for p in (d.get("participants") or []):
             pid = p.get("puuid")
@@ -890,7 +902,8 @@ def aggregate(details: list[dict], puuid: str) -> dict:
     for r in rows:
         if r["champion"]:
             by_hero[r["champion"]].append(r)
-    item_count = Counter(i for r in rows for i in set(r["items"]) if i)
+    # 前 6 格才是装备；第 7 格（item6）是饰品位（赘罗小吃），不算进去
+    item_count = Counter(i for r in rows for i in set(r["items"][:6]) if i)
     aug_count = Counter(a for r in rows for a in r["augments"])
 
     return {
@@ -985,6 +998,10 @@ def build_card(agg: dict, who: dict, known_items: set[str] | None = None) -> dic
             "second_half_win_rate": agg["second_half_win_rate"],
             "late_night_games": agg["late_night_games"],
             "avg_damage": agg["avg_damage"],
+            "damage_share": agg.get("damage_share"),
+            "turnover": agg.get("turnover"),
+            "party_share": round((agg.get("party") or {}).get("games", 0) / max(1, agg["games"]), 3),
+            "main_hero_share": round(hero_n / max(1, agg["games"]), 3),
             "mmr": None, "tier": None, "top_percentile": None,
         },
         "relative": agg.get("relative") or {},

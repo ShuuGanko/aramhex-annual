@@ -296,20 +296,46 @@ def soft_shadow(canvas, box, radius, spread=26, alpha=30, dy=14):
 
 # ---------------------------------------------------------------- 文案推导
 
-def derive_archetype(rel: dict) -> str:
-    """按「相对同局玩家」的几根轴挑一个称号。"""
-    axes = {
-        "团战发动机": rel.get("kill_participation_vs_lobby", 0) + rel.get("kills_vs_lobby", 0) * 0.5,
-        "前排铁壁": rel.get("damage_taken_vs_lobby", 0),
-        "团队奶妈": rel.get("healing_vs_lobby", 0),
-        "输出型炮台": rel.get("damage_vs_lobby", 0),
+def derive_archetype(card: dict) -> str:
+    """给玩家一个称号。
+
+    看两类指标：
+      1. 相对同局其他人的（伤害/承伤/治疗/参团/死亡）
+      2. 行为特征（五杀、连胜、英雄池、越打越强、深夜、开黑……）
+    每个称号算一个「突出度」（>=1 才算数），取最高的；都不突出就是均衡型选手。
+    """
+    s = card.get("stats") or {}
+    rel = card.get("relative") or {}
+    games = max(1, s.get("games") or 0)
+
+    def up(v):        # 只取正数：不如别人的那项不参与该称号
+        return max(0.0, v)
+
+    # 每个称号带一个最小局数门槛，避免「打了 1 局就说你英雄池深」这类笑话
+    scores = {
+        # ---- 相对同局的强度 ----
+        "输出型射手":       (up(rel.get("damage_vs_lobby", 0)) / 0.08, 5),
+        "前排铁壁":         (up(rel.get("damage_taken_vs_lobby", 0)) / 0.10, 5),
+        "团队奶妈":         (up(rel.get("healing_vs_lobby", 0)) / 0.15, 5),
+        "团战发动机":       (up(rel.get("kill_participation_vs_lobby", 0)) / 0.10, 5),
+        "保命大师":         (up(-rel.get("deaths_vs_lobby", 0)) / 0.06, 5),
+        "亡命之徒":         (up(rel.get("deaths_vs_lobby", 0)) / 0.08, 5),
+        # ---- 行为特征 ----
+        "五杀收割机":       ((s.get("pentakills") or 0) / games / 0.012, 30),
+        "连胜之王":         ((s.get("longest_streak") or 0) / 10, 10),
+        "英雄池深不见底":   ((s.get("champions_used") or 0) / games / 0.13, 30),
+        "越打越强":         (up((s.get("second_half_win_rate") or 0)
+                                 - (s.get("first_half_win_rate") or 0)) / 0.04, 20),
+        "常胜将军":         (up((s.get("win_rate") or 0) - 0.52) / 0.03, 20),
+        "深夜战神":         ((s.get("late_night_games") or 0) / games / 0.12, 20),
+        "开黑专业户":       ((s.get("party_share") or 0) / 0.7, 20),
+        "单英雄专精":       ((s.get("main_hero_share") or 0) / 0.20, 20),
+        "KDA 之王":         (up((s.get("kda") or 0) - 4.0) / 0.8, 10),
     }
-    top = max(axes, key=axes.get)
-    if axes[top] <= 0.02:
-        return "均衡型选手"
-    if top == "输出型炮台" and rel.get("kill_participation_vs_lobby", 0) >= -0.02:
-        return "输出型射手"
-    return top
+    # 局数不够的称号直接评为 0 分
+    scored = {k: (v if games >= need else 0.0) for k, (v, need) in scores.items()}
+    name, score = max(scored.items(), key=lambda kv: kv[1])
+    return name if score >= 1.0 else "均衡型选手"
 
 
 def derive_subtitle(rel: dict) -> str:
@@ -406,7 +432,7 @@ def render(card: dict, data: AramData, scale: float = 1.0) -> Image.Image:
     text(d, (S(M), y), name, name_font, INK)
 
     # ---- 称号（自动缩放到版心宽度）
-    arche = player.get("archetype") or derive_archetype(card.get("relative") or {})
+    arche = player.get("archetype") or derive_archetype(card)
     big_font = fit(d, arche, F.get, S(W - M * 2), weight=900, start=176, floor=88)
     text(d, (S(M - 4), S(1216)), arche, big_font, BLUE)
 
