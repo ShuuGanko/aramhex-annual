@@ -806,22 +806,40 @@ def _dtype(st: dict) -> str:
     return "AP" if magic > phys * 1.3 else "AD" if phys > magic * 1.3 else "混合"
 
 
-def _pick_main_hero(by_hero: dict) -> str | None:
+# 本命英雄的候选门槛：至少总对局的 2%，但不少于 8 局。
+# 8 局只占 1000 局的 0.8%，会让「10 局 9 胜」的小样本盖过「35 局 22 胜」
+# 的老朋友；改成比例门槛后，打得少的人门槛会自动降下来。
+MAIN_HERO_MIN_RATIO = 0.02
+MAIN_HERO_MIN_GAMES = 8
+
+
+def main_hero_min(total_games: int) -> int:
+    """本命候选的最小局数。"""
+    return max(MAIN_HERO_MIN_GAMES, round(total_games * MAIN_HERO_MIN_RATIO))
+
+
+def _pick_main_hero(by_hero: dict, total_games: int = 0,
+                    own_win_rate: float = 0.5) -> str | None:
     """本命英雄：局数和胜率都要看。
 
-    不能只看打得多——35 局 40% 那种不该叫本命。
-    评分 = √局数 ×（胜率 - 0.45），打得又多又赢才算。
+    评分 = 局数 ×（该英雄胜率 − 你自己整体胜率）
+         = 「这个英雄比你的平均水平多赢了几场」。
+
+    不能只看胜率 —— 10 局 90% 会打赢 35 局 63%；也不能只看局数 ——
+    35 局 40% 当本命会被页面上的「比你整体低 X 个点」打脸。
+    所以两者相乘，再配一道比例门槛（见 main_hero_min）。
     """
     if not by_hero:
         return None
-    cands = {h: rs for h, rs in by_hero.items() if len(rs) >= 8}
-    if not cands:
-        cands = dict(by_hero)
+    cands = {h: rs for h, rs in by_hero.items() if len(rs) >= main_hero_min(total_games)}
+    if not cands:          # 局太少（候选都不过门槛）：退一步，只从玩得最多的那一档里挑
+        top = max(len(rs) for rs in by_hero.values())
+        cands = {h: rs for h, rs in by_hero.items() if len(rs) == top}
 
     def score(item):
         _h, rs = item
         wr = sum(r["win"] for r in rs) / len(rs)
-        return (len(rs) ** 0.5) * (wr - 0.45)
+        return len(rs) * (wr - own_win_rate)
 
     return max(cands.items(), key=score)[0]
 
@@ -982,7 +1000,8 @@ def aggregate(details: list[dict], puuid: str) -> dict:
         "late_night_games": sum(1 for r in rows if r["at"].hour < 5),
         "active_days": len({r["at"].date() for r in rows}),
         "heroes": hero_count,
-        "main_hero": _pick_main_hero(by_hero),
+        "main_hero": _pick_main_hero(by_hero, n, wins / n),
+        "main_hero_min": main_hero_min(n),
         "items": item_count,
         "augments": aug_count,
         "avg_damage": round(sum(r["damage"] for r in rows) / n),

@@ -673,6 +673,9 @@ def page_main_hero(rp: Report, n, total, data, F) -> Page:
         p.draw_text((W - M, y + 46), f"{cnt} 次", 25, 700, BLUE, anchor="rs")
 
     p.draw_text((M, 2140), f"第一次用它：{d['first']:%Y 年 %m 月 %d 日}", 24, 500, MUTED_L)
+    min_n = rp.agg.get("main_hero_min") or max(8, round(len(rp.rows) * 0.02))
+    p.draw_text((M, 2196), f"怎么挑的：局数 ×（该英雄胜率 − 你整体胜率），且至少 {min_n} 局",
+                22, 500, MUTED_L)
     p.footer(rp.span)
     return p
 
