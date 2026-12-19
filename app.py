@@ -211,8 +211,8 @@ class App(tk.Tk):
         # 置顶开关：自绘的小胶囊（系统复选框太土了）
         pin = tk.Frame(self, bg=BG)
         pin.pack(pady=(8, 0))
-        self._pin = tk.Canvas(pin, width=40, height=22, bg=BG, highlightthickness=0,
-                              bd=0, cursor="hand2")
+        self._build_pin_images()
+        self._pin = tk.Label(pin, bg=BG, bd=0, highlightthickness=0, cursor="hand2")
         self._pin.pack(side="left")
         self._pin.bind("<Button-1>", lambda _e: self._toggle_topmost())
         tk.Label(pin, text="窗口置顶", bg=BG, fg=MUTED,
@@ -270,17 +270,30 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    def _build_pin_images(self):
+        """胶囊开关的两张图（开/关）。
+
+        Tk Canvas 画的圆没有抗锯齿，边缘一齿一齿的；所以用 PIL 4 倍超采样再缩小，
+        缩回 40×22 平滑自然。
+        """
+        from PIL import Image, ImageDraw, ImageTk
+        w, h, k = 40, 22, 4
+        ph = {}
+        for on in (True, False):
+            im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            fill = (59, 110, 240, 255) if on else (203, 213, 231, 255)
+            d.rounded_rectangle([0, 0, w * k - 1, h * k - 1], (h * k) // 2, fill=fill)
+            cx = (30 if on else 10) * k
+            cy = (h * k) // 2
+            r = 7 * k
+            d.ellipse([cx - r, cy - r, cx + r - 1, cy + r - 1], fill=(255, 255, 255, 255))
+            ph[on] = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS))
+        self._pin_on, self._pin_off = ph[True], ph[False]
+
     def _draw_pin(self):
-        """置顶开关的胶囊图形：开=蓝色+圆点在右，关=灰灰+圆点在左。"""
-        c = self._pin
-        c.delete("all")
-        on = bool(self._topmost.get())
-        fill = BLUE if on else "#ccd5e8"
-        c.create_oval(0, 1, 20, 21, fill=fill, outline="")
-        c.create_oval(20, 1, 40, 21, fill=fill, outline="")
-        c.create_rectangle(10, 1, 30, 21, fill=fill, outline="")
-        cx = 30 if on else 10
-        c.create_oval(cx - 7, 3, cx + 7, 19, fill="#ffffff", outline="")
+        """置顶开关的胶囊图：开=蓝色+圆点在右，关=灰色+圆点在左。"""
+        self._pin.configure(image=self._pin_on if self._topmost.get() else self._pin_off)
 
     def _toggle_topmost(self):
         self._topmost.set(not self._topmost.get())
