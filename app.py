@@ -92,6 +92,10 @@ class App(tk.Tk):
         self.configure(bg=BG)
         self.resizable(False, False)
         self.geometry("640x560")
+        # 窗口置顶：默认开。不然生成完的「生成成功」弹窗、以及窗口本身
+        # 会被别的程序挡在后面，用户就以为卡死了。可以在界面底部取消勾选。
+        self._topmost = tk.BooleanVar(value=True)
+        self.attributes("-topmost", True)
         self._q: queue.Queue = queue.Queue()
         self._busy = False
         self._last_dir: Path | None = None
@@ -203,8 +207,13 @@ class App(tk.Tk):
 
         tk.Label(self, text=f"格式：名字#编号，例如 {PLACEHOLDER}", bg=BG, fg=FAINT,
                  font=("Microsoft YaHei UI", 9)).pack(pady=(16, 0))
+        tk.Checkbutton(self, text="窗口置顶", variable=self._topmost,
+                       command=self._apply_topmost, bg=BG, fg=MUTED,
+                       activebackground=BG, activeforeground=SOFT,
+                       selectcolor=CARD, font=("Microsoft YaHei UI", 9),
+                       bd=0, highlightthickness=0, cursor="hand2").pack(pady=(6, 0))
         tk.Label(self, text=CREDIT, bg=BG, fg=CREDIT_COLOR,
-                 font=("Microsoft YaHei UI", CREDIT_SIZE_IN_APP)).pack(pady=(8, 0))
+                 font=("Microsoft YaHei UI", CREDIT_SIZE_IN_APP)).pack(pady=(4, 0))
 
         # 自检用：环境变量预填 ID（避开命令行中文参数编码问题）
         demo = os.environ.get("ARAMHEX_DEMO_ID")
@@ -227,6 +236,13 @@ class App(tk.Tk):
 
     def _riot_id(self) -> str:
         return self.var.get().strip()
+
+    def _apply_topmost(self):
+        """顶部「窗口置顶」复选框的开关（默认置顶）。"""
+        try:
+            self.attributes("-topmost", bool(self._topmost.get()))
+        except tk.TclError:
+            pass
 
     # ---------------- 客户端检测 ----------------
     def _check_client(self):
@@ -399,7 +415,8 @@ class App(tk.Tk):
 
         if ok:
             if messagebox.askyesno("生成成功",
-                                   f"报告已生成到：\n\n{self._last_dir}\n\n现在打开文件夹？"):
+                                   f"报告已生成到：\n\n{self._last_dir}\n\n现在打开文件夹？",
+                                   parent=self):
                 self._open_out()
         else:
             messagebox.showerror(
@@ -409,7 +426,8 @@ class App(tk.Tk):
                 "· 这个 ID 近期没打过海斗\n"
                 "· 网络连不上（可以去官网或看下代理）\n"
                 + (f"\n详细日志：{self._log_path}\n反馈时把这个文件发给我就行。"
-                   if getattr(self, "_log_path", "") else ""))
+                   if getattr(self, "_log_path", "") else ""),
+                parent=self)
 
     def _open_out(self):
         target = self._last_dir or OUT
