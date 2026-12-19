@@ -100,6 +100,11 @@ class Lcu:
         self.ctx = ssl.create_default_context()
         self.ctx.check_hostname = False
         self.ctx.verify_mode = ssl.CERT_NONE
+        # 本机回环**绝对不能被代理接管**：挂了加速器/VPN 的人系统代理一开，
+        # urlopen 会把 127.0.0.1 也送去代理，然后一直超时。
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=self.ctx))
 
     @classmethod
     def from_lockfile(cls, path: Path) -> "Lcu":
@@ -166,7 +171,7 @@ class Lcu:
     def get(self, path: str, timeout: float = 25):
         req = urllib.request.Request(self.base + path, headers={
             "Authorization": f"Basic {self.auth}", "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout, context=self.ctx) as r:
+        with self._opener.open(req, timeout=timeout) as r:
             body = r.read()
         return json.loads(body) if body else None
 
@@ -431,7 +436,13 @@ def resolve_riot_id(lcu: "Lcu | None", riot_id: str) -> dict:
     try:
         d = lcu.get(f"/lol-summoner/v1/alias/lookup?{q}") or {}
     except Exception as e:
-        raise ValueError(f"查不到这个 ID：{name}#{tag}（{e}）") from e
+        # 这里失败不一定是 ID 错：更可能是连不上客户端（如开了代理/加速器时本机会被带偏）
+        raise ValueError(
+            f"跟客户端通信失败，没法核对这个 ID：{name}#{tag}\n\n"
+            f"（{e}）\n\n"
+            "· 客户端刚登录完的话，等几秒再试\n"
+            "· 一直超时的话，重启一次客户端；开了加速器/代理的话先关掉或\n"
+            "  换成全局模式再试") from e
     if not d.get("puuid"):
         raise ValueError(f"查不到这个 ID：{name}#{tag}")
     who = {"game_name": _INVISIBLE.sub("", d.get("gameName") or name.strip()).strip(),
@@ -450,6 +461,46 @@ def _sgp_ctx() -> ssl.SSLContext:
     return ctx
 
 
+# SGP 请求的两种走法：直连 / 走系统代理。
+# 香港、海外的玩家为了进国服常常开着加速器，它们会把系统代理指到本机某个端口；
+# 直连 lol.qq.com 过不去，走那个代理却能通。所以两种都试，谁先通用谁。
+_SGP_OPENERS: dict[str, urllib.request.OpenerDirector] = {}
+_SGP_MODE: str = ""          # "" 未定 / "direct" / "proxy"
+
+
+def _sgp_opener(kind: str):
+    op = _SGP_OPENERS.get(kind)
+    if op is None:
+        handlers = [urllib.request.HTTPSHandler(context=_sgp_ctx())]
+        if kind == "direct":
+            handlers.insert(0, urllib.request.ProxyHandler({}))
+        op = urllib.request.build_opener(*handlers)
+        _SGP_OPENERS[kind] = op
+    return op
+
+
+def _sgp_open(req: urllib.request.Request, timeout: float = 8):
+    """发 SGP 请求。先直连；直连网络失败且系统里设了代理，就换代理再试一次。
+
+    上一次哪种方式成功了就记住，后面不再白试验失败的那条。
+    HTTPError（401/429/504 这些）说明网络是通的，不换代理，直接给调用方处理。
+    """
+    global _SGP_MODE
+    if _SGP_MODE != "proxy":
+        try:
+            r = _sgp_opener("direct").open(req, timeout=timeout)
+            _SGP_MODE = "direct"
+            return r
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            if _SGP_MODE == "direct" or not urllib.request.getproxies():
+                raise
+    r = _sgp_opener("proxy").open(req, timeout=timeout)
+    _SGP_MODE = "proxy"
+    return r
+
+
 def sgp_probe(lcu: "Lcu | None", puuid: str, on_try=None) -> tuple[str, str]:
     """返回 (可用的 SGP 地址, accessToken)。
 
@@ -459,7 +510,6 @@ def sgp_probe(lcu: "Lcu | None", puuid: str, on_try=None) -> tuple[str, str]:
     lcu 可以是 None（客户端没开）——那时用缓存的 token。
     """
     token = entitlements_token(lcu)
-    ctx = _sgp_ctx()
     last = ""
     for i, base in enumerate(SGP_SERVERS, 1):
         if on_try:
@@ -471,14 +521,20 @@ def sgp_probe(lcu: "Lcu | None", puuid: str, on_try=None) -> tuple[str, str]:
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
                                                    "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=8, context=ctx) as r:
+            with _sgp_open(req, timeout=8) as r:
                 if r.status == 200:
                     return base, token
         except urllib.error.HTTPError as e:
             last = f"{base} → HTTP {e.code}"
         except Exception as e:
             last = f"{base} → {type(e).__name__}"
-    raise LcuError(f"所有 SGP 地址都连不上（最后一次：{last}）")
+    raise LcuError(
+        "连不上国服的战绩服务器。\n\n"
+        f"（最后一次：{last}）\n"
+        "· 先确认电脑能正常上网\n"
+        "· 如果开着加速器 / 代理（香港、海外玩家常见），试试把它切成\n"
+        "  全局模式，或者反过来先关掉再试\n"
+        "· 公司/学校网络可能拦了这些端口，换手机热点试试")
 
 
 def sgp_find_base(token: str, puuid: str, on_try=None) -> str:
@@ -488,7 +544,6 @@ def sgp_find_base(token: str, puuid: str, on_try=None) -> str:
     所以必须看 games 长度 —— 以前只看状态码，跨区玩家（如广州区用户被 hn10 接走）
     就永远显示「没有海斗记录」。
     """
-    ctx = _sgp_ctx()
     fallback = ""
     for i, base in enumerate(SGP_SERVERS, 1):
         if on_try:
@@ -500,7 +555,7 @@ def sgp_find_base(token: str, puuid: str, on_try=None) -> str:
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
                                                    "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=8, context=ctx) as r:
+            with _sgp_open(req, timeout=8) as r:
                 if r.status != 200:
                     continue
                 games = (json.loads(r.read() or b"{}") or {}).get("games") or []
@@ -522,7 +577,7 @@ def sgp_page(base: str, token: str, puuid: str, start: int, count: int = 100) ->
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
                                                    "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=30, context=_sgp_ctx()) as r:
+            with _sgp_open(req, timeout=30) as r:
                 return (json.loads(r.read() or b"{}") or {}).get("games") or []
         except urllib.error.HTTPError as e:
             last = e
@@ -533,7 +588,8 @@ def sgp_page(base: str, token: str, puuid: str, start: int, count: int = 100) ->
             # 断网 / 代理 / DNS 故障：这一页直接失败，由调用方决定怎么办
             raise LcuError(
                 "连不上战绩服务器。\n\n"
-                "检查下网络（或者先关掉代理/VPN），然后重试。") from e
+                "检查下网络再试。如果开着加速器 / 代理（香港、海外玩家常见），\n"
+                "可以在全局模式和直连之间换一下。") from e
     raise LcuError(f"战绩服务器一直不响应（{last}），过几分钟再跑")
 
 

@@ -383,8 +383,19 @@ class Report:
         return out[:limit]
 
     def snax_count(self) -> int:
-        """魄罗小吃出现了多少次（饰品位，海斗专属）。"""
-        return sum(cnt for iid, cnt in self.items.items() if self.item_name(iid) == "魄罗小吃")
+        """魄罗零食出现了多少次（饰品位 item6，海斗专属）。
+
+        ⚠ 不能从 self.items 里取：那个只统计前 6 格装备（v1.0.9 为了不把饰品位
+        当装备算），魄罗零食就在第 7 格，从那里取永远是 0。
+        """
+        n = 0
+        for r in self.rows:
+            its = r.get("items") or []
+            if len(its) > 6 and its[6]:
+                name = str(self.data.item_meta(its[6]).get("name") or "")
+                if "魄罗" in name:        # 2052 和 220013 都叫「魄罗小吃」
+                    n += 1
+        return n
 
     def naked_mates(self) -> int:
         return sum(1 for m in self.mates if m["kind"] == "naked")
@@ -932,7 +943,7 @@ def page_specialty(rp: Report, n, total, data, F) -> Page:
     p.draw_text((M + 42, card_y + 58), "只有海斗能干的三件事", 26, 700, BLUE)
     keep, sell = rp.boot_choice()
     items = [
-        (f"给魄罗喂了 {rp.snax_count()} 次零食", "每局饰品位置都是魄罗小吃"),
+        (f"给魄罗喂了 {rp.snax_count()} 次零食", "饰品位就是它，不算装备"),
         (f"{sell} 局在最后把鞋子卖了，换第六件装备", f"另有 {keep} 局把鞋留到了最后"),
         (f"撞见 {rp.naked_mates()} 个队友一件成装都没出", "钱全用来买药了？"),
     ]
