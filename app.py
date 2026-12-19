@@ -106,6 +106,7 @@ class App(tk.Tk):
 
         self._style()
         self._build_ui()
+        self.after(30, self._style_titlebar)
         self.after(80, self._drain)
         self.after(120, self._check_client)
         self.after(3000, self._poll_client)
@@ -207,11 +208,17 @@ class App(tk.Tk):
 
         tk.Label(self, text=f"格式：名字#编号，例如 {PLACEHOLDER}", bg=BG, fg=FAINT,
                  font=("Microsoft YaHei UI", 9)).pack(pady=(16, 0))
-        tk.Checkbutton(self, text="窗口置顶", variable=self._topmost,
-                       command=self._apply_topmost, bg=BG, fg=MUTED,
-                       activebackground=BG, activeforeground=SOFT,
-                       selectcolor=CARD, font=("Microsoft YaHei UI", 9),
-                       bd=0, highlightthickness=0, cursor="hand2").pack(pady=(6, 0))
+        # 置顶开关：自绘的小胶囊（系统复选框太土了）
+        pin = tk.Frame(self, bg=BG)
+        pin.pack(pady=(8, 0))
+        self._pin = tk.Canvas(pin, width=40, height=22, bg=BG, highlightthickness=0,
+                              bd=0, cursor="hand2")
+        self._pin.pack(side="left")
+        self._pin.bind("<Button-1>", lambda _e: self._toggle_topmost())
+        tk.Label(pin, text="窗口置顶", bg=BG, fg=MUTED,
+                 font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(8, 0))
+        self._draw_pin()
+
         tk.Label(self, text=CREDIT, bg=BG, fg=CREDIT_COLOR,
                  font=("Microsoft YaHei UI", CREDIT_SIZE_IN_APP)).pack(pady=(4, 0))
 
@@ -237,12 +244,55 @@ class App(tk.Tk):
     def _riot_id(self) -> str:
         return self.var.get().strip()
 
+    def _style_titlebar(self):
+        """Win11：把系统标题栏/边框染成和窗口同色，去掉顶部那条灰边。
+
+        用的 DWM 接口：DWMWA_BORDER_COLOR=34、CAPTION_COLOR=35、TEXT_COLOR=36。
+        Win10 及以前没有这个能力，直接跳过。
+        """
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            ver = sys.getwindowsversion()
+            if ver.major < 10 or ver.build < 22000:
+                return
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(self.winfo_id()) or self.winfo_id()
+
+            def colorref(hex6):
+                return (int(hex6[5:7], 16) << 16) | (int(hex6[3:5], 16) << 8) | int(hex6[1:3], 16)
+
+            dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+            for attr, hexv in ((35, BG), (36, INK), (34, BG)):
+                val = ctypes.c_uint(colorref(hexv))
+                dwm(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:
+            pass
+
+    def _draw_pin(self):
+        """置顶开关的胶囊图形：开=蓝色+圆点在右，关=灰灰+圆点在左。"""
+        c = self._pin
+        c.delete("all")
+        on = bool(self._topmost.get())
+        fill = BLUE if on else "#ccd5e8"
+        c.create_oval(0, 1, 20, 21, fill=fill, outline="")
+        c.create_oval(20, 1, 40, 21, fill=fill, outline="")
+        c.create_rectangle(10, 1, 30, 21, fill=fill, outline="")
+        cx = 30 if on else 10
+        c.create_oval(cx - 7, 3, cx + 7, 19, fill="#ffffff", outline="")
+
+    def _toggle_topmost(self):
+        self._topmost.set(not self._topmost.get())
+        self._apply_topmost()
+
     def _apply_topmost(self):
-        """顶部「窗口置顶」复选框的开关（默认置顶）。"""
+        """「窗口置顶」开关（默认置顶）。"""
         try:
             self.attributes("-topmost", bool(self._topmost.get()))
         except tk.TclError:
             pass
+        self._draw_pin()
 
     # ---------------- 客户端检测 ----------------
     def _check_client(self):
