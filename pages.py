@@ -193,7 +193,8 @@ class Report:
         days = sorted(r["at"] for r in self.rows)
         if not days:
             return ""
-        return f"{days[0]:%Y.%m} – {days[-1]:%Y.%m}"
+        # 写清「近 N 局」：数据源只给最近 1000 局，跨度不是「全年」
+        return f"近 {len(self.rows)} 局 · {days[0]:%Y.%m} – {days[-1]:%Y.%m}"
 
     # 每局平均时长
     @property
@@ -424,6 +425,37 @@ class Report:
         kda = (kda_best["kills"] + kda_best["assists"]) / max(1, kda_best["deaths"])
         out.append(("单局最高 KDA", f"{kda:.1f}",
                     f"{self.hero_name(kda_best['champion'])} · {kda_best['at']:%m-%d}", kda_best["champion"]))
+
+        # ---- 更有意思的那些「时刻」 ----
+        def note(r):
+            return f"{self.hero_name(r['champion'])} · {r['at']:%m-%d}"
+
+        # 一局打了全场多少伤害（“一打九”）
+        if any(r.get("share") for r in rows):
+            sr = max(rows, key=lambda r: r.get("share") or 0)
+            out.append(("单局最高伤害占比", f"{sr['share']*100:.1f}%", note(sr), sr["champion"]))
+        fr = min(rows, key=lambda r: r.get("duration") or 1e9)
+        if fr.get("duration"):
+            out.append(("最快的一局", f"{fr['duration']//60} 分 {fr['duration']%60} 秒",
+                        note(fr), fr["champion"]))
+        sr2 = max(rows, key=lambda r: r.get("duration") or 0)
+        if sr2.get("duration"):
+            out.append(("最久的一局", f"{round(sr2['duration']/60)} 分钟", note(sr2), sr2["champion"]))
+        died = max(rows, key=lambda r: r.get("deaths") or 0)
+        if died.get("deaths"):
+            out.append(("单局最多死亡", f"{died['deaths']} 次", note(died), died["champion"]))
+        lv = max(rows, key=lambda r: r.get("life") or 0)
+        if lv.get("life"):
+            out.append(("单局存活最久", f"{lv['life']//60} 分 {lv['life']%60:02d} 秒", note(lv), lv["champion"]))
+        sp = max(rows, key=lambda r: r.get("spree") or 0)
+        if sp.get("spree"):
+            out.append(("单局最多连杀", f"{sp['spree']} 人", note(sp), sp["champion"]))
+        gd = max(rows, key=lambda r: r.get("gold") or 0)
+        if gd.get("gold"):
+            out.append(("单局最多金币", f"{gd['gold']/10000:.1f} 万", note(gd), gd["champion"]))
+        pt = max(rows, key=lambda r: r.get("penta") or 0)
+        if pt.get("penta"):
+            out.append(("单局最多五杀", f"{pt['penta']} 次", note(pt), pt["champion"]))
         return out
 
     def party_split(self) -> tuple[int, int, int, int]:
@@ -562,12 +594,21 @@ def page_start(rp: Report, n, total, data, F) -> Page:
 
     p.draw_text((M, 2140), f"{span_days} 天里，有 {rp.agg['active_days']} 天在打海斗",
                 24, 500, MUTED_L)
+    p.draw_text((M, 2196), f"注：客户端接口最多只给最近 1000 局，这里是你的最近 "
+                          f"{rst(rp.agg['games'])} 局，不是全部生涯", 22, 500, MUTED_L)
     p.footer(rp.span)
     return p
 
 
 def rst(v):
     return f"{v:,}" if isinstance(v, int) else v
+
+
+def gap_phrase(diff_pts: float, fmt: str = ".1f") -> str:
+    """「比你整体高 X 个点」；差不到 0.05 个点时直说差不多，别写「低 0.0 个点」。"""
+    if abs(diff_pts) < 0.05:
+        return "跟你整体几乎一样"
+    return f"比你整体{'高' if diff_pts > 0 else '低'} {abs(diff_pts):{fmt}} 个点"
 
 
 def page_totals(rp: Report, n, total, data, F) -> Page:
@@ -635,7 +676,7 @@ def page_main_hero(rp: Report, n, total, data, F) -> Page:
 
     # 该英雄 vs 你整体，一眼看出差多少
     diff = (d["win"] - rp.agg["win_rate"]) * 100
-    p.draw_text((M + 228, 606), f"用它的胜率比你整体 {'高' if diff >= 0 else '低'} {abs(diff):.1f} 个点",
+    p.draw_text((M + 228, 606), f"用它的胜率{gap_phrase(diff)}",
                 24, 600, BLUE if diff >= 0 else (226, 96, 88))
 
     p.grid([
@@ -764,8 +805,7 @@ def page_best_worst(rp: Report, n, total, data, F, best=True) -> Page:
         diff = (wr - base_wr) * 100
         p.draw_text((W - M, y + 56), f"{wr*100:.1f}%", 52, 900,
                     BLUE if best else (226, 96, 88), anchor="rs")
-        p.draw_text((W - M, y + 104), f"比你整体 {'高' if diff >= 0 else '低'} {abs(diff):.0f} 个点",
-                    22, 500, MUTED, anchor="rs")
+        p.draw_text((W - M, y + 104), gap_phrase(diff, ".0f"), 22, 500, MUTED, anchor="rs")
 
     # ---- 合计 ----
     p.rule(1810)
@@ -774,8 +814,7 @@ def page_best_worst(rp: Report, n, total, data, F, best=True) -> Page:
         p.draw_text((M, 1866), f"这 {len(pick)} 个英雄陪你打了 {total_g} 局，赢了 {total_w} 局",
                     29, 700, INK)
         gap = (wr - base_wr) * 100
-        p.draw_text((M, 1932), f"合计胜率 {wr*100:.1f}%，比你整体"
-                              f"{'高' if gap >= 0 else '低'} {abs(gap):.1f} 个点",
+        p.draw_text((M, 1932), f"合计胜率 {wr*100:.1f}%，{gap_phrase(gap)}",
                     27, 500, MUTED)
     if best:
         p.draw_text((M, 2020), "下次抽到这几个，放心打。", 28, 600, BLUE)
@@ -1416,8 +1455,7 @@ def page_prismatic(rp: Report, n, total, data, F) -> Page:
     if multi:
         wr = sum(r["win"] for r in multi) / len(multi)
         base = rp.agg["win_rate"]
-        p.draw_text((M, 552), f"这些局胜率 {wr*100:.1f}%，"
-                              f"比你的整体 {'高' if wr >= base else '低'} {abs(wr-base)*100:.1f} 个点",
+        p.draw_text((M, 552), f"这些局胜率 {wr*100:.1f}%，{gap_phrase((wr-base)*100)}",
                     27, 500, INK_SOFT)
 
     # 稀有度构成
@@ -1452,27 +1490,40 @@ def page_prismatic(rp: Report, n, total, data, F) -> Page:
         for j, aid in enumerate(prism_ids[:4]):
             p.icon("augment", str(aid), (M + 124 + j * 96, 1226), 80)
 
-    # 拿棱彩最多的英雄
-    hero_prism = Counter()
+    # 棱彩跟谁最配：不只数个数，也要看拿棱彩的局赢没赢
+    # 评分 = 棱彩局数 ×（棱彩局胜率 − 你整体胜率），至少 8 局棱彩局
+    hero_prism = Counter()                       # 英雄 → 拿到棱彩的次数
+    hero_pr_win = defaultdict(lambda: [0, 0])     # 英雄 → [棱彩局数, 胜场]
     for r in rp.rows:
         n_pr = sum(1 for a in r["augments"]
                    if (data.augments.get(str(a)) or {}).get("rarity") == "prismatic")
         if n_pr:
             hero_prism[r["champion"]] += n_pr
+            hero_pr_win[r["champion"]][0] += 1
+            hero_pr_win[r["champion"]][1] += int(r["win"])
+
+    base = rp.agg["win_rate"]
+    MIN_PR = 8
+    pool = []
+    for hid, (gpr, wpr) in hero_pr_win.items():
+        wr_pr = wpr / max(1, gpr)
+        pool.append((gpr * (wr_pr - base), hid, hero_prism[hid], gpr, wr_pr))
+    pool = [s for s in pool if s[3] >= MIN_PR] or pool      # 局太少就放宽
+    pool.sort(key=lambda s: -s[0])
+
     p.rule(1360)
     p.draw_text((M, 1414), "棱彩跟谁最配", 27, 700, INK)
-    for i, (hid, c) in enumerate(hero_prism.most_common(4)):
-        y = 1460 + i * 128
-        p.icon("hero", hid, (M, y), 92)
-        p.draw_text((M + 114, y + 40), rp.hero_name(hid), 30, 800, INK)
-        p.draw_text((M + 114, y + 82), f"拿了 {c} 个棱彩", 23, 500, MUTED)
-        hrs = [r for r in rp.rows if r["champion"] == hid]
-        if hrs:
-            p.draw_text((W - M, y + 40), f"{sum(r['win'] for r in hrs)/len(hrs)*100:.0f}%", 28, 900,
-                        BLUE, anchor="rs")
-            p.draw_text((W - M, y + 82), f"{len(hrs)} 局胜率", 21, 500, MUTED, anchor="rs")
+    p.draw_text((M, 1456), f"拿棱彩的局里赢得多才算配（至少 {MIN_PR} 局棱彩局）", 20, 500, MUTED_L)
+    for i, (_score, hid, cnt, gpr, wr_pr) in enumerate(pool[:4]):
+        y = 1494 + i * 124
+        p.icon("hero", hid, (M, y), 88)
+        p.draw_text((M + 112, y + 30), rp.hero_name(hid), 29, 800, INK)
+        p.draw_text((M + 112, y + 70), f"拿了 {cnt} 个棱彩 · {gpr} 局", 21, 500, MUTED)
+        p.draw_text((W - M, y + 30), f"{wr_pr*100:.0f}%", 27, 900,
+                    BLUE if wr_pr >= base else (226, 96, 88), anchor="rs")
+        p.draw_text((W - M, y + 70), "棱彩局胜率", 20, 500, MUTED, anchor="rs")
 
-    p.draw_text((M, 2000), f"一共拿到 {sum(rp.rarity.values()):,} 次海克斯，"
+    p.draw_text((M, 2040), f"一共拿到 {sum(rp.rarity.values()):,} 次海克斯，"
                           f"其中棱彩 {rp.rarity.get('prismatic', 0):,} 次", 24, 500, MUTED_L)
     p.footer(rp.span)
     return p
@@ -1482,17 +1533,23 @@ def page_records(rp: Report, n, total, data, F) -> Page:
     p = Page(n, total, "个人纪录", data, F)
     p.title([("这些单局数字，", INK), ("你还记得吗", BLUE)], y=456, size=66)
     recs = rp.records()
+    # 两列排：14 项 → 7 行，每格 = 图标 + 项目 + 数值 + 出处
+    col_w = (W - 2 * M) / 2
+    row_h = 208
     for i, (label, value, note, hid) in enumerate(recs):
-        y = 566 + i * 194
-        p.icon("hero", hid, (M, y), 96)
-        p.draw_text((M + 122, y + 34), label, 24, 500, MUTED)
-        p.draw_text((M + 122, y + 92), value, 44, 900, INK)
-        p.draw_text((M + 122, y + 138), note, 22, 500, MUTED_L)
-        if i < len(recs) - 1:
-            p.d.rectangle([s_ := p.s(M + 122), p.s(y + 170), p.s(W - M), p.s(y + 171)],
+        col, row = i % 2, i // 2
+        x = M + col * col_w
+        y = 566 + row * row_h
+        p.icon("hero", hid, (x, y), 86)
+        p.draw_text((x + 100, y + 24), label, 22, 500, MUTED)
+        p.draw_text((x + 100, y + 64), value, 40, 900, INK)
+        p.draw_text((x + 100, y + 120), note, 20, 500, MUTED_L)
+        if row < (len(recs) - 1) // 2:
+            p.d.rectangle([p.s(x), p.s(y + 180), p.s(x + col_w - 36), p.s(y + 181)],
                           fill=(236, 241, 250))
 
-    p.draw_text((M, 1760), f"这 {len(recs)} 项里，你最想再来一次的是哪个？", 26, 500, MUTED)
+    p.draw_text((M, 566 + 7 * row_h + 30),
+                f"这 {len(recs)} 项里，你最想再来一次的是哪个？", 26, 500, MUTED)
     p.footer(rp.span)
     return p
 
@@ -1509,7 +1566,8 @@ def page_highlights(rp: Report, n, total, data, F) -> Page:
     if penta:
         first, last = penta[0], penta[-1]
         p.draw_text((M, 548), f"第一次 {first['at']:%m 月 %d 日}（{rp.hero_name(first['champion'])}）"
-                              f"，最近一次 {last['at']:%m 月 %d 日}", 25, 500, INK_SOFT)
+                              f"，最近一次 {last['at']:%m 月 %d 日}（{rp.hero_name(last['champion'])}）",
+                    25, 500, INK_SOFT)
 
     p.grid([
         (str(rp.agg["pentakills"]), "次", "五杀", "", BLUE),
@@ -1517,20 +1575,22 @@ def page_highlights(rp: Report, n, total, data, F) -> Page:
         (str(triple), "次", "三杀", "", INK),
     ], top=620, row_h=250, value_size=72)
 
-    # 五杀英雄墙
+    # 五杀英雄墙（全部显示，最多两行 18 个；按五杀次数排）
     if penta:
         p.rule(940)
-        p.draw_text((M, 994), f"{len({r['champion'] for r in penta})} 个英雄陪你拿过五杀", 27, 700, INK)
-        seen, order = set(), []
+        penta_cnt = Counter()
         for r in penta:
-            if r["champion"] not in seen:
-                seen.add(r["champion"])
-                order.append(r)
-        for i, r in enumerate(order[:9]):
+            penta_cnt[r["champion"]] += r["penta"] or 1
+        first_at = {}
+        for r in penta:
+            first_at.setdefault(r["champion"], r["at"])
+        order = sorted(penta_cnt, key=lambda h: (-penta_cnt[h], first_at[h]))
+        p.draw_text((M, 994), f"{len(penta_cnt)} 个英雄陪你拿过五杀", 27, 700, INK)
+        for i, hid in enumerate(order[:18]):
             x = M + (i % 9) * 122
-            y = 1046 + (i // 9) * 180
-            p.icon("hero", r["champion"], (x, y), 100)
-            p.draw_text((x, y + 134), f"{r['at']:%m-%d}", 20, 500, MUTED)
+            y = 1046 + (i // 9) * 166
+            p.icon("hero", hid, (x, y), 100)
+            p.draw_text((x, y + 130), f"{penta_cnt[hid]} 次", 20, 500, MUTED)
 
     # 多杀总览
     p.rule(1450)
