@@ -223,8 +223,8 @@ def _hwnd_of(win) -> int:
 
 
 def open_dialog(parent, title: str, body: str, primary: str = "知道了",
-                secondary: str = "", on_primary=None, accent: str | None = None,
-                topmost: bool = True):
+                secondary: str = "", on_primary=None, on_secondary=None,
+                accent: str | None = None, topmost: bool = True):
     """统一风格的弹窗（淡蓝底 + 自绘按钮），所有提示都走这个。
 
     parent 可以是 App、Toplevel，也可以是隐藏的 Tk（拿不到父窗口就居中到屏幕）。
@@ -268,9 +268,14 @@ def open_dialog(parent, title: str, body: str, primary: str = "知道了",
         if on_primary:
             on_primary()
 
+    def hit_secondary():
+        close()
+        if on_secondary:
+            on_secondary()
+
     sec = None
     if secondary:
-        sec = tk.Button(btns, text=secondary, command=close, relief="flat",
+        sec = tk.Button(btns, text=secondary, command=hit_secondary, relief="flat",
                         bg=BG, fg=MUTED, activebackground=BG, activeforeground=SOFT,
                         font=("Microsoft YaHei UI", 10), cursor="hand2",
                         bd=0, highlightthickness=0, padx=14, pady=8)
@@ -340,6 +345,8 @@ class App(tk.Tk):
         self.after(30, self._style_titlebar)
         self.after(60, self._init_taskbar)
         self.after(80, self._drain)
+        # 点界面其它地方就把历史下拉收起来
+        self.bind("<Button-1>", self._hist_click_outside, add="+")
         self.after(120, self._check_client)
         self.after(3000, self._poll_client)
         self.after(500, self._tick)
@@ -407,7 +414,14 @@ class App(tk.Tk):
         self.entry = tk.Entry(e_in, font=("Microsoft YaHei UI", 14), relief="flat",
                               bd=0, highlightthickness=0, bg="#f3f6fd", fg=INK,
                               insertbackground=BLUE, textvariable=self.var)
-        self.entry.pack(fill="x", padx=10, pady=7)
+        # 右边那个 ▾：点开列出最近生成成功的 ID
+        self.hist_btn = tk.Label(e_in, text="▾", bg="#f3f6fd", fg=FAINT,
+                                 font=("Microsoft YaHei UI", 12), cursor="hand2")
+        self.hist_btn.pack(side="right", padx=(0, 8))
+        self.hist_btn.bind("<Button-1>", lambda _e: self._show_history())
+        self.hist_btn.bind("<Enter>", lambda _e: self.hist_btn.configure(fg=BLUE))
+        self.hist_btn.bind("<Leave>", lambda _e: self.hist_btn.configure(fg=FAINT))
+        self.entry.pack(side="left", fill="x", expand=True, padx=10, pady=7)
         # 占位文字用浮在上面的 Label，不放进 Entry——否则中文输入法组字时清不掉
         self.ghost = tk.Label(e_in, text=PLACEHOLDER, bg="#f3f6fd", fg=FAINT,
                               font=("Microsoft YaHei UI", 14), cursor="xterm")
@@ -623,7 +637,86 @@ class App(tk.Tk):
                     self.pct.configure(text=f"{getattr(self, '_pct', 0)}% · 已等 {sec:.0f}s")
         self.after(500, self._tick)
 
+    # ---------------- 历史记录下拉 ----------------
+    def _recent_ids(self) -> list:
+        try:
+            return [x for x in (_load_prefs().get("recent") or []) if x]
+        except Exception:
+            return []
+
+    def _show_history(self):
+        """点输入框右边的 ▾：列出最近生成成功的 ID，点一下就填进去。"""
+        if getattr(self, "_hist_pop", None) is not None:
+            self._close_history()
+            return
+        ids = self._recent_ids()
+        if not ids:
+            return
+
+        pop = tk.Toplevel(self)
+        pop.overrideredirect(True)
+        try:
+            pop.attributes("-topmost", bool(self._topmost.get()))
+        except tk.TclError:
+            pass
+        pop.configure(bg=BORDER)                  # 1 像素细边框
+        inner = tk.Frame(pop, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+
+        for text in ids:
+            row = tk.Label(inner, text=text, bg=CARD, fg=INK, anchor="w",
+                           font=("Microsoft YaHei UI", 10), padx=12, pady=7,
+                           cursor="hand2")
+            row.pack(fill="x")
+            row.bind("<Enter>", lambda _e, r=row: r.configure(bg="#eef3fd"))
+            row.bind("<Leave>", lambda _e, r=row: r.configure(bg=CARD))
+            row.bind("<Button-1>", lambda _e, t=text: self._pick_history(t))
+
+        self._hist_pop = pop
+        self._hist_opened_at = time.time()
+        pop.update_idletasks()
+        x = self._entry_outer.winfo_rootx()
+        y = self._entry_outer.winfo_rooty() + self._entry_outer.winfo_height() + 4
+        pop.geometry(f"{self._entry_outer.winfo_width()}x{pop.winfo_reqheight()}+{x}+{y}")
+        pop.deiconify()
+        pop.bind("<FocusOut>", lambda _e: self._close_history())
+
+    def _hist_click_outside(self, _e=None):
+        # 弹出那一下会立刻触发根窗口的点击事件，忽略它（不然一闪就没）
+        if time.time() - getattr(self, "_hist_opened_at", 0) < 0.2:
+            return
+        self._close_history()
+
+    def _pick_history(self, text: str):
+        self._close_history()
+        self.var.set(text)
+        self.entry.icursor("end")
+        self.entry.focus_set()
+
+    def _close_history(self):
+        pop = getattr(self, "_hist_pop", None)
+        if pop is not None:
+            self._hist_pop = None
+            try:
+                pop.destroy()
+            except tk.TclError:
+                pass
+
     # ---------------- 动作 ----------------
+    def _existing_dir(self, riot_id: str):
+        """picture 下面已经生成过这个 ID 的报告了吗？返回目录，没有就 None。"""
+        try:
+            s = R.normalize_riot_id(riot_id)
+            name, sep, tag = s.rpartition("#")
+            if not sep or not name.strip():
+                return None
+            d = P.player_dir(OUT, {"game_name": name.strip(), "tag": tag.strip()})
+            if d.is_dir() and any(d.glob("*.png")):
+                return d
+        except Exception:
+            pass
+        return None
+
     def _start(self):
         if self._busy:
             return
@@ -634,6 +727,21 @@ class App(tk.Tk):
         if "#" not in riot_id.replace("＃", "#"):
             self._dialog("格式不对", f"要带上编号，例如 {PLACEHOLDER}", "知道了")
             return
+
+        # picture 里已经有一份了？先问一句，别白白重跑一分钟
+        old = self._existing_dir(riot_id)
+        if old is not None:
+            self._dialog("这份报告已经有了",
+                         f"在 picture 里找到之前生成的：\n\n{old}\n\n"
+                         "要重新查一遍战绩、重新生成吗？",
+                         "重新生成", secondary="打开旧的",
+                         on_primary=lambda: self._begin(riot_id),
+                         on_secondary=lambda: self._open_out(old))
+            return
+        self._begin(riot_id)
+
+    def _begin(self, riot_id: str):
+        """真正开始生成（已经过了「要不要重新生成」那一关）。"""
         if not self._check_client() and not self.auto and not R.load_token():
             self._dialog("没有检测到客户端",
                          "请先打开英雄联盟客户端（WeGame）并登录一次。\n"
@@ -738,14 +846,14 @@ class App(tk.Tk):
             self._dialog("生成失败", body, "知道了", accent=RED)
 
     def _dialog(self, title: str, body: str, primary: str, secondary: str = "",
-                on_primary=None, accent: str | None = None):
+                on_primary=None, accent: str | None = None, on_secondary=None):
         """弹窗统一走模块级的 open_dialog（同一种风格）。"""
         return open_dialog(self, title, body, primary, secondary=secondary,
-                           on_primary=on_primary, accent=accent,
-                           topmost=bool(self._topmost.get()))
+                           on_primary=on_primary, on_secondary=on_secondary,
+                           accent=accent, topmost=bool(self._topmost.get()))
 
-    def _open_out(self):
-        target = self._last_dir or OUT
+    def _open_out(self, target=None):
+        target = target or self._last_dir or OUT
         try:
             target.mkdir(parents=True, exist_ok=True)
             os.startfile(target)                # noqa: S606
