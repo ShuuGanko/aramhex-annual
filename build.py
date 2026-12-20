@@ -78,12 +78,20 @@ def write_version_info(nums: tuple[int, int, int]) -> Path:
     return path
 
 
+def write_version_file(version: str) -> Path:
+    """写一份 version.txt，界面把它显示在窗口标题上（海斗年度报告 v1.0.16）。"""
+    path = HERE / "version.txt"
+    path.write_text(version.strip() + "\n", encoding="utf-8")
+    return path
+
+
 def build_exe(version_file: Path) -> None:
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
         "--name", NAME,
         "--icon", str(HERE / "app.ico"),
         "--version-file", str(version_file),
         "--add-data", "data;data",
+        "--add-data", "version.txt;.",
         "--add-data", f"{HERE / 'app.ico'};.",
         "--exclude-module", "numpy",
         "--exclude-module", "cv2",
@@ -132,6 +140,7 @@ def main(argv=None) -> int:
         return 1
 
     vf = write_version_info(nums)
+    write_version_file(version)
     build_exe(vf)
     zip_path = assemble(version)
     size = zip_path.stat().st_size / 1048576

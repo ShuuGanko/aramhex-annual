@@ -48,18 +48,45 @@ def acquire(name: str, wait_ms: int = 0) -> bool:
 
 
 def focus_existing(title: str) -> bool:
-    """把已经在运行的那个窗口提到前台。找不到就返回 False。"""
+    """把已经在运行的那个窗口提到前台。
+
+    窗口标题里带了版本号（「海斗年度报告 v1.0.16」），所以用**前缀**匹配：
+    以前用 FindWindowW 精确匹配，一加版本号就找不到了。
+    """
     if sys.platform != "win32":
         return False
     try:
         u = ctypes.windll.user32
-        u.FindWindowW.restype = ctypes.c_void_p
-        hwnd = u.FindWindowW(None, title)
-        if not hwnd:
+        EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        u.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        u.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+        u.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        u.EnumWindows.argtypes = [EnumProc, ctypes.c_void_p]
+        u.EnumWindows.restype = ctypes.c_bool
+        found: list = []
+
+        def cb(hwnd, _lparam):
+            if not u.IsWindowVisible(hwnd):
+                return True
+            n = u.GetWindowTextLengthW(hwnd)
+            if n <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hwnd, buf, n + 1)
+            # 精确等于，或者是「标题 + 空格 + v版本号」（防止误中标题相近的资源管理器窗口：
+            # 「海斗年度报告 - 文件资源管理器」也以这个名字开头）
+            if buf.value == title or buf.value.startswith(title + " v"):
+                found.append(hwnd)
+                return False          # 找到一个就够了
+            return True
+
+        u.EnumWindows(EnumProc(cb), 0)
+        if not found:
             return False
-        if u.IsIconic(ctypes.c_void_p(hwnd)):
-            u.ShowWindow(ctypes.c_void_p(hwnd), SW_RESTORE)
-        u.SetForegroundWindow(ctypes.c_void_p(hwnd))
+        hwnd = found[0]
+        if u.IsIconic(hwnd):
+            u.ShowWindow(hwnd, SW_RESTORE)
+        u.SetForegroundWindow(hwnd)
         return True
     except Exception:
         return False

@@ -74,6 +74,110 @@ GREEN = "#2f9e63"
 
 PLACEHOLDER = "秋雨雁行#00000"
 CREDIT_COLOR = FAINT          # 和上面示例行同一个灰色
+BLUE_HOVER = "#5680f5"        # 生成按钮 hover 时的颜色
+RED = "#e26058"               # 失败弹窗的主按钮颜色
+
+
+def _app_version() -> str:
+    """版本号：打包时 build.py 写到 version.txt，跟 exe 一起打进去。"""
+    for p in (Path(getattr(sys, "_MEIPASS", BASE)) / "version.txt", BASE / "version.txt"):
+        try:
+            t = p.read_text(encoding="utf-8").strip()
+            if t:
+                return t
+        except OSError:
+            continue
+    return ""
+
+
+APP_VERSION = _app_version()
+
+
+def _prefs_path() -> Path:
+    return CACHE.parent / "prefs.json"
+
+
+def _load_prefs() -> dict:
+    try:
+        import json
+        d = json.loads(_prefs_path().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_prefs(d: dict) -> None:
+    try:
+        import json
+        p = _prefs_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+class TaskbarProgress:
+    """Windows 任务栏图标上的进度条（ITaskbarList3）。用不了就静默跳过。
+
+    切到别的窗口时，也能从任务栏看到生成到哪了。
+    """
+    NOPROGRESS, INDETERMINATE, NORMAL, ERROR = 0, 1, 2, 4
+
+    def __init__(self, hwnd: int):
+        self.ok = False
+        self._tb = None
+        self._hwnd = hwnd or 0
+        if sys.platform != "win32" or not self._hwnd:
+            return
+        try:
+            import uuid
+            import ctypes
+
+            class GUID(ctypes.Structure):
+                _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16),
+                            ("Data3", ctypes.c_uint16), ("Data4", ctypes.c_ubyte * 8)]
+
+            def guid(text: str):
+                g = GUID()
+                ctypes.memmove(ctypes.byref(g), uuid.UUID(text).bytes_le, 16)
+                return g
+
+            ole32 = ctypes.windll.ole32
+            ole32.CoInitialize(None)
+            p = ctypes.c_void_p()
+            hr = ole32.CoCreateInstance(
+                ctypes.byref(guid("56FDF344-FD6D-11D0-958A-006097C9A090")), None, 1,
+                ctypes.byref(guid("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF")), ctypes.byref(p))
+            if hr != 0 or not p:
+                return
+            vtbl_ptr = ctypes.cast(p, ctypes.POINTER(ctypes.c_void_p)).contents.value
+            vtbl = ctypes.cast(vtbl_ptr, ctypes.POINTER(ctypes.c_void_p))
+
+            def fn(index, *argtypes):
+                return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[index])
+
+            init = fn(3)                                                        # HrInit
+            set_val = fn(9, ctypes.c_void_p, ctypes.c_ulonglong,
+                         ctypes.c_ulonglong)                                    # SetProgressValue
+            set_state = fn(10, ctypes.c_void_p, ctypes.c_int)                   # SetProgressState
+            init(p)
+            self._tb, self._set_val, self._set_state = p, set_val, set_state
+            self.ok = True
+        except Exception:
+            self.ok = False
+
+    def set(self, pct: int | None = None, state: int | None = None) -> None:
+        if not self.ok:
+            return
+        try:
+            import ctypes
+            h = ctypes.c_void_p(self._hwnd)
+            if state is not None:
+                self._set_state(self._tb, h, int(state))
+            if pct is not None:
+                self._set_val(self._tb, h, int(max(0, min(100, pct))), 100)
+        except Exception:
+            pass
 
 
 def bordered(parent, bg=CARD, border=BORDER):
@@ -84,10 +188,44 @@ def bordered(parent, bg=CARD, border=BORDER):
     return outer, inner
 
 
+def _paint_titlebar(hwnd) -> None:
+    """Win11：把标题栏/边框染成和窗口同色（DWMWA_CAPTION_COLOR 等）。
+
+    用的 DWM 接口：DWMWA_BORDER_COLOR=34、CAPTION_COLOR=35、TEXT_COLOR=36。
+    Win10 及以前没有这个能力，直接跳过。
+    """
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        import ctypes
+        ver = sys.getwindowsversion()
+        if ver.major < 10 or ver.build < 22000:
+            return
+
+        def colorref(hex6):
+            return (int(hex6[5:7], 16) << 16) | (int(hex6[3:5], 16) << 8) | int(hex6[1:3], 16)
+
+        dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        for attr, hexv in ((35, BG), (36, INK), (34, BG)):
+            val = ctypes.c_uint(colorref(hexv))
+            dwm(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:
+        pass
+
+
+def _hwnd_of(win) -> int:
+    """Tk 窗口的顶层 HWND（标题栏染色、任务栏进度都要用）。"""
+    try:
+        import ctypes
+        return int(ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id())
+    except Exception:
+        return 0
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("海斗年度报告")
+        self.title(f"{APP_TITLE} {APP_VERSION}".strip())
         self._set_icon()
         self.configure(bg=BG)
         self.resizable(False, False)
@@ -106,7 +244,12 @@ class App(tk.Tk):
 
         self._style()
         self._build_ui()
+        # 上次查过的 ID：下次打开直接填上
+        last_id = str(_load_prefs().get("last_id") or "").strip()
+        if last_id and not self.var.get():
+            self.var.set(last_id)
         self.after(30, self._style_titlebar)
+        self.after(60, self._init_taskbar)
         self.after(80, self._drain)
         self.after(120, self._check_client)
         self.after(3000, self._poll_client)
@@ -153,10 +296,13 @@ class App(tk.Tk):
         self.client_label = tk.Label(row, text="正在检测客户端…", bg=CARD, fg=MUTED,
                                      font=("Microsoft YaHei UI", 10))
         self.client_label.pack(side="left", padx=(10, 0))
-        tk.Button(row, text="重新检测", command=self._check_client, relief="flat",
-                  bg=CARD, fg=BLUE, activebackground=CARD, activeforeground=BLUE_DARK,
-                  font=("Microsoft YaHei UI", 9), cursor="hand2", bd=0,
-                  highlightthickness=0).pack(side="right")
+        self.recheck = tk.Button(row, text="重新检测", command=self._check_client, relief="flat",
+                                 bg=CARD, fg=BLUE, activebackground=CARD, activeforeground=BLUE_DARK,
+                                 font=("Microsoft YaHei UI", 9), cursor="hand2", bd=0,
+                                 highlightthickness=0)
+        self.recheck.pack(side="right")
+        self.recheck.bind("<Enter>", lambda _e: self.recheck.configure(fg=BLUE_DARK))
+        self.recheck.bind("<Leave>", lambda _e: self.recheck.configure(fg=BLUE))
 
         # 输入
         c_outer, c_in = bordered(self)
@@ -190,6 +336,8 @@ class App(tk.Tk):
                              activeforeground="white", font=("Microsoft YaHei UI", 13, "bold"),
                              cursor="hand2", bd=0, highlightthickness=0, pady=12)
         self.btn.pack(fill="x", padx=pad, pady=(18, 0))
+        self.btn.bind("<Enter>", lambda _e: self._btn_hover(True))
+        self.btn.bind("<Leave>", lambda _e: self._btn_hover(False))
 
         # 进度
         prog = tk.Frame(self, bg=BG)
@@ -215,10 +363,13 @@ class App(tk.Tk):
         self._pin = tk.Label(pin, bg=BG, bd=0, highlightthickness=0, cursor="hand2")
         self._pin.pack(side="left")
         self._pin.bind("<Button-1>", lambda _e: self._toggle_topmost())
-        tk.Label(pin, text="窗口置顶", bg=BG, fg=MUTED,
-                 font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(8, 0))
+        self._pin_label = tk.Label(pin, text="窗口置顶", bg=BG, fg=MUTED,
+                                   font=("Microsoft YaHei UI", 9))
+        self._pin_label.pack(side="left", padx=(8, 0))
+        for w in (self._pin, self._pin_label):
+            w.bind("<Enter>", lambda _e: self._pin_label.configure(fg=SOFT))
+            w.bind("<Leave>", lambda _e: self._pin_label.configure(fg=MUTED))
         self._draw_pin()
-
         tk.Label(self, text=CREDIT, bg=BG, fg=CREDIT_COLOR,
                  font=("Microsoft YaHei UI", CREDIT_SIZE_IN_APP)).pack(pady=(4, 0))
 
@@ -245,30 +396,8 @@ class App(tk.Tk):
         return self.var.get().strip()
 
     def _style_titlebar(self):
-        """Win11：把系统标题栏/边框染成和窗口同色，去掉顶部那条灰边。
-
-        用的 DWM 接口：DWMWA_BORDER_COLOR=34、CAPTION_COLOR=35、TEXT_COLOR=36。
-        Win10 及以前没有这个能力，直接跳过。
-        """
-        if sys.platform != "win32":
-            return
-        try:
-            import ctypes
-            ver = sys.getwindowsversion()
-            if ver.major < 10 or ver.build < 22000:
-                return
-            user32 = ctypes.windll.user32
-            hwnd = user32.GetParent(self.winfo_id()) or self.winfo_id()
-
-            def colorref(hex6):
-                return (int(hex6[5:7], 16) << 16) | (int(hex6[3:5], 16) << 8) | int(hex6[1:3], 16)
-
-            dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
-            for attr, hexv in ((35, BG), (36, INK), (34, BG)):
-                val = ctypes.c_uint(colorref(hexv))
-                dwm(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
-        except Exception:
-            pass
+        """把主窗口顶部的系统标题栏/边框染成和窗口同色（Win11）。"""
+        _paint_titlebar(_hwnd_of(self))
 
     def _build_pin_images(self):
         """胶囊开关的两张图（开/关）。
@@ -290,6 +419,21 @@ class App(tk.Tk):
             d.ellipse([cx - r, cy - r, cx + r - 1, cy + r - 1], fill=(255, 255, 255, 255))
             ph[on] = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS))
         self._pin_on, self._pin_off = ph[True], ph[False]
+
+    def _btn_hover(self, on: bool):
+        """「生成报告」按钮 hover 时亮一点（正在生成就不变）。"""
+        if self._busy:
+            return
+        self.btn.configure(bg=BLUE_HOVER if on else BLUE)
+
+    def _init_taskbar(self):
+        """把任务栏进度条对象挂上（拿不到就算了，不影响用）。"""
+        self._taskbar = TaskbarProgress(_hwnd_of(self))
+
+    def _tb_set(self, pct=None, state=None):
+        tb = getattr(self, "_taskbar", None)
+        if tb is not None:
+            tb.set(pct=pct, state=state)
 
     def _draw_pin(self):
         """置顶开关的胶囊图：开=蓝色+圆点在右，关=灰色+圆点在左。"""
@@ -339,12 +483,14 @@ class App(tk.Tk):
             self.bar.stop()
             self.bar.configure(mode="indeterminate")
             self.bar.start(14)
+            self._tb_set(state=TaskbarProgress.INDETERMINATE)
 
     def _marquee_off(self):
         if self._marquee:
             self._marquee = False
             self.bar.stop()
             self.bar.configure(mode="determinate")
+            self._tb_set(state=TaskbarProgress.NORMAL, pct=getattr(self, "_pct", 0))
 
     def _drain(self):
         try:
@@ -357,6 +503,7 @@ class App(tk.Tk):
                         self._marquee_off()
                         self.bar["value"] = pct
                         self.pct.configure(text=f"{pct}%")
+                        self._tb_set(pct=pct)
                     if label:
                         self.stage.configure(text=label)
                 elif kind == "done":
@@ -432,6 +579,14 @@ class App(tk.Tk):
             prog(10, f"已找到 {who['game_name']}#{who['tag']}，开始读取战绩")
             out, total = P.build(who["puuid"], who, out=OUT,
                                  log=lambda s: None, progress=prog)
+            try:                      # 记住这次查的 ID，下次打开直接填上
+                pref = _load_prefs()
+                pref["last_id"] = riot_id
+                recent = [riot_id] + [x for x in (pref.get("recent") or []) if x != riot_id]
+                pref["recent"] = recent[:5]
+                _save_prefs(pref)
+            except Exception:
+                pass
             self._q.put(("done", out))
         except BaseException as e:              # noqa: BLE001
             # 必须是 BaseException：SystemExit 等不属于 Exception，
@@ -462,10 +617,14 @@ class App(tk.Tk):
             self.bar["value"] = 100
             self.pct.configure(text="100%")
             self.stage.configure(text=f"完成 · 用时 {time.time() - self._t_start:.0f} 秒")
+            self._tb_set(pct=100, state=TaskbarProgress.NORMAL)
+            self.after(2000, lambda: self._tb_set(state=TaskbarProgress.NOPROGRESS))
         else:
             self.bar["value"] = 0
             self.pct.configure(text="")
             self.stage.configure(text="生成失败")
+            self._tb_set(state=TaskbarProgress.ERROR)
+            self.after(3000, lambda: self._tb_set(state=TaskbarProgress.NOPROGRESS))
 
         if self.auto:
             try:
@@ -477,20 +636,86 @@ class App(tk.Tk):
             return
 
         if ok:
-            if messagebox.askyesno("生成成功",
-                                   f"报告已生成到：\n\n{self._last_dir}\n\n现在打开文件夹？",
-                                   parent=self):
-                self._open_out()
+            self._dialog("生成成功", f"报告已生成到：\n\n{self._last_dir}\n\n现在打开文件夹？",
+                         "打开文件夹", secondary="关闭", on_primary=self._open_out)
         else:
-            messagebox.showerror(
-                "生成失败",
-                f"{payload}\n\n"
-                "其他常见原因：\n"
-                "· 这个 ID 近期没打过海斗\n"
-                "· 网络连不上（可以去官网或看下代理）\n"
-                + (f"\n详细日志：{self._log_path}\n反馈时把这个文件发给我就行。"
-                   if getattr(self, "_log_path", "") else ""),
-                parent=self)
+            body = (f"{payload}\n\n"
+                    "其他常见原因：\n"
+                    "· 这个 ID 近期没打过海斗\n"
+                    "· 网络连不上（可以去官网或看下代理）")
+            if getattr(self, "_log_path", ""):
+                body += f"\n\n详细日志：{self._log_path}\n反馈时把这个文件发给我就行。"
+            self._dialog("生成失败", body, "知道了", accent=RED)
+
+    def _dialog(self, title: str, body: str, primary: str, secondary: str = "",
+                on_primary=None, accent: str | None = None) -> None:
+        """自绘弹窗（不用系统 messagebox）——按钮文案自己定，
+        成功时就是「打开文件夹 / 关闭」，比「是 / 否」说人话。
+        """
+        accent = accent or BLUE
+        dlg = tk.Toplevel(self)
+        dlg.withdraw()
+        dlg.title(title)
+        dlg.configure(bg=BG)
+        dlg.resizable(False, False)
+        dlg.transient(self)
+        try:
+            dlg.attributes("-topmost", bool(self._topmost.get()))
+        except tk.TclError:
+            pass
+
+        wrap = tk.Frame(dlg, bg=BG)
+        wrap.pack(padx=30, pady=(22, 18))
+        tk.Label(wrap, text=title, bg=BG, fg=INK,
+                 font=("Microsoft YaHei UI", 15, "bold")).pack(anchor="w")
+        tk.Label(wrap, text=body, bg=BG, fg=SOFT, justify="left", wraplength=420,
+                 font=("Microsoft YaHei UI", 10)).pack(anchor="w", pady=(10, 0))
+
+        btns = tk.Frame(wrap, bg=BG)
+        btns.pack(anchor="e", pady=(18, 0))
+
+        def close():
+            try:
+                dlg.grab_release()
+            except tk.TclError:
+                pass
+            dlg.destroy()
+
+        def hit():
+            close()
+            if on_primary:
+                on_primary()
+
+        if secondary:
+            sec = tk.Button(btns, text=secondary, command=close, relief="flat",
+                            bg=BG, fg=MUTED, activebackground=BG, activeforeground=SOFT,
+                            font=("Microsoft YaHei UI", 10), cursor="hand2",
+                            bd=0, highlightthickness=0, padx=14, pady=8)
+            sec.pack(side="right")
+        pri = tk.Button(btns, text=primary, command=hit, relief="flat",
+                        bg=accent, fg="white", activebackground=accent,
+                        activeforeground="white", font=("Microsoft YaHei UI", 10, "bold"),
+                        cursor="hand2", bd=0, highlightthickness=0, padx=18, pady=8)
+        pri.pack(side="right", padx=(0, 10) if secondary else 0)
+        if secondary:
+            sec.bind("<Enter>", lambda _e: sec.configure(fg=SOFT))
+            sec.bind("<Leave>", lambda _e: sec.configure(fg=MUTED))
+
+        dlg.bind("<Return>", lambda _e: hit())
+        dlg.bind("<Escape>", lambda _e: close())
+        dlg.protocol("WM_DELETE_WINDOW", close)
+        dlg.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - dlg.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - dlg.winfo_height()) // 3
+        dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+        dlg.deiconify()
+        dlg.lift()
+        dlg.focus_force()
+        _paint_titlebar(_hwnd_of(dlg))
+        try:
+            dlg.grab_set()
+        except tk.TclError:
+            pass
 
     def _open_out(self):
         target = self._last_dir or OUT
