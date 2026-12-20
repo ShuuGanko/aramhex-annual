@@ -18,3 +18,6 @@ _shot.ps1
 
 # 打包时由 build.py 按 --version 生成
 version_info.txt
+
+# 运行产物：偏好文件（源码运行时写在项目根）
+prefs.json

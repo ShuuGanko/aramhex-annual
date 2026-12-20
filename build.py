@@ -118,7 +118,28 @@ def assemble(version: str) -> Path:
             if path.is_file():
                 zf.write(path, str(arc))
         zf.writestr(f"{NAME}/picture/", "")      # 空目录也带上
+    _check_zip_clean(zip_path)
     return zip_path
+
+
+def _check_zip_clean(zip_path: Path) -> None:
+    """发出去的 zip 里只允许多出这几个文件 —— 不能让缓存/偏好/测试图泄进去。
+
+    历史上有过一次怀疑「zip 里带了测试数据」，虽然真相是源目录本机的偏好文件，
+    但这里加一道硬检查：万一以后 ship 目录里混了东西，直接报错不出包。
+    """
+    allowed = {"使用说明.txt", "致谢与许可.txt", f"{NAME}.exe"}
+    with zipfile.ZipFile(zip_path) as zf:
+        names = zf.namelist()
+    bad = []
+    for n in names:
+        if n.endswith("/"):                  # 目录（picture/）允许
+            continue
+        base = n.rsplit("/", 1)[-1]
+        if base not in allowed:
+            bad.append(n)
+    if bad:
+        raise SystemExit("zip 里混进了不该有的文件（可能有测试数据）：\n  " + "\n  ".join(bad))
 
 
 def main(argv=None) -> int:
