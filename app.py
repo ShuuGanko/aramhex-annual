@@ -15,7 +15,7 @@ import tkinter as tk
 import traceback
 from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 # ---- 路径：打包后一切以 exe 所在目录为准 ----
 def _base_dir() -> Path:
@@ -220,6 +220,95 @@ def _hwnd_of(win) -> int:
         return int(ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id())
     except Exception:
         return 0
+
+
+def open_dialog(parent, title: str, body: str, primary: str = "知道了",
+                secondary: str = "", on_primary=None, accent: str | None = None,
+                topmost: bool = True):
+    """统一风格的弹窗（淡蓝底 + 自绘按钮），所有提示都走这个。
+
+    parent 可以是 App、Toplevel，也可以是隐藏的 Tk（拿不到父窗口就居中到屏幕）。
+    Enter = 主按钮，Esc / 右上角 = 关闭。返回 Toplevel。
+    """
+    accent = accent or BLUE
+    dlg = tk.Toplevel(parent)
+    dlg.withdraw()
+    dlg.title(title)
+    dlg.configure(bg=BG)
+    dlg.resizable(False, False)
+    try:
+        if parent is not None and parent.winfo_viewable():
+            dlg.transient(parent)
+    except tk.TclError:
+        pass
+    try:
+        dlg.attributes("-topmost", bool(topmost))
+    except tk.TclError:
+        pass
+
+    wrap = tk.Frame(dlg, bg=BG)
+    wrap.pack(padx=30, pady=(22, 18))
+    tk.Label(wrap, text=title, bg=BG, fg=INK,
+             font=("Microsoft YaHei UI", 15, "bold")).pack(anchor="w")
+    tk.Label(wrap, text=body, bg=BG, fg=SOFT, justify="left", wraplength=420,
+             font=("Microsoft YaHei UI", 10)).pack(anchor="w", pady=(10, 0))
+
+    btns = tk.Frame(wrap, bg=BG)
+    btns.pack(anchor="e", pady=(18, 0))
+
+    def close():
+        try:
+            dlg.grab_release()
+        except tk.TclError:
+            pass
+        dlg.destroy()
+
+    def hit():
+        close()
+        if on_primary:
+            on_primary()
+
+    sec = None
+    if secondary:
+        sec = tk.Button(btns, text=secondary, command=close, relief="flat",
+                        bg=BG, fg=MUTED, activebackground=BG, activeforeground=SOFT,
+                        font=("Microsoft YaHei UI", 10), cursor="hand2",
+                        bd=0, highlightthickness=0, padx=14, pady=8)
+        sec.pack(side="right")
+    pri = tk.Button(btns, text=primary, command=hit, relief="flat",
+                    bg=accent, fg="white", activebackground=accent,
+                    activeforeground="white", font=("Microsoft YaHei UI", 10, "bold"),
+                    cursor="hand2", bd=0, highlightthickness=0, padx=18, pady=8)
+    pri.pack(side="right", padx=(0, 10) if secondary else 0)
+    if sec is not None:
+        sec.bind("<Enter>", lambda _e: sec.configure(fg=SOFT))
+        sec.bind("<Leave>", lambda _e: sec.configure(fg=MUTED))
+
+    dlg.bind("<Return>", lambda _e: hit())
+    dlg.bind("<Escape>", lambda _e: close())
+    dlg.protocol("WM_DELETE_WINDOW", close)
+    dlg.update_idletasks()
+
+    # 尽量在主窗口正中；没有可见父窗口（单实例提示那种）就居中到屏幕
+    try:
+        if parent is not None and parent.winfo_viewable():
+            x = parent.winfo_rootx() + (parent.winfo_width() - dlg.winfo_width()) // 2
+            y = parent.winfo_rooty() + (parent.winfo_height() - dlg.winfo_height()) // 3
+        else:
+            raise tk.TclError
+    except Exception:
+        x = (dlg.winfo_screenwidth() - dlg.winfo_width()) // 2
+        y = (dlg.winfo_screenheight() - dlg.winfo_height()) // 3
+    dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+    dlg.deiconify()
+    dlg.lift()
+    dlg.focus_force()
+    _paint_titlebar(_hwnd_of(dlg))
+    try:
+        dlg.grab_set()
+    except tk.TclError:
+        pass
+    return dlg
 
 
 class App(tk.Tk):
@@ -540,15 +629,16 @@ class App(tk.Tk):
             return
         riot_id = self._riot_id()
         if not riot_id:
-            messagebox.showwarning("还差一步", f"请先填 ID，格式：名字#编号\n例如 {PLACEHOLDER}")
+            self._dialog("还差一步", f"请先填 ID，格式：名字#编号\n例如 {PLACEHOLDER}", "知道了")
             return
         if "#" not in riot_id.replace("＃", "#"):
-            messagebox.showwarning("格式不对", f"要带上编号，例如 {PLACEHOLDER}")
+            self._dialog("格式不对", f"要带上编号，例如 {PLACEHOLDER}", "知道了")
             return
         if not self._check_client() and not self.auto and not R.load_token():
-            messagebox.showerror("没有检测到客户端",
-                                 "请先打开英雄联盟客户端（WeGame）并登录一次。\n"
-                                 "（登录一次之后，不关客户端也能查一阵；凭证过期后可再开一次）")
+            self._dialog("没有检测到客户端",
+                         "请先打开英雄联盟客户端（WeGame）并登录一次。\n"
+                         "（登录一次之后，不关客户端也能查一阵；凭证过期后可再开一次）",
+                         "知道了", accent=RED)
             return
 
         self._busy = True
@@ -648,74 +738,11 @@ class App(tk.Tk):
             self._dialog("生成失败", body, "知道了", accent=RED)
 
     def _dialog(self, title: str, body: str, primary: str, secondary: str = "",
-                on_primary=None, accent: str | None = None) -> None:
-        """自绘弹窗（不用系统 messagebox）——按钮文案自己定，
-        成功时就是「打开文件夹 / 关闭」，比「是 / 否」说人话。
-        """
-        accent = accent or BLUE
-        dlg = tk.Toplevel(self)
-        dlg.withdraw()
-        dlg.title(title)
-        dlg.configure(bg=BG)
-        dlg.resizable(False, False)
-        dlg.transient(self)
-        try:
-            dlg.attributes("-topmost", bool(self._topmost.get()))
-        except tk.TclError:
-            pass
-
-        wrap = tk.Frame(dlg, bg=BG)
-        wrap.pack(padx=30, pady=(22, 18))
-        tk.Label(wrap, text=title, bg=BG, fg=INK,
-                 font=("Microsoft YaHei UI", 15, "bold")).pack(anchor="w")
-        tk.Label(wrap, text=body, bg=BG, fg=SOFT, justify="left", wraplength=420,
-                 font=("Microsoft YaHei UI", 10)).pack(anchor="w", pady=(10, 0))
-
-        btns = tk.Frame(wrap, bg=BG)
-        btns.pack(anchor="e", pady=(18, 0))
-
-        def close():
-            try:
-                dlg.grab_release()
-            except tk.TclError:
-                pass
-            dlg.destroy()
-
-        def hit():
-            close()
-            if on_primary:
-                on_primary()
-
-        if secondary:
-            sec = tk.Button(btns, text=secondary, command=close, relief="flat",
-                            bg=BG, fg=MUTED, activebackground=BG, activeforeground=SOFT,
-                            font=("Microsoft YaHei UI", 10), cursor="hand2",
-                            bd=0, highlightthickness=0, padx=14, pady=8)
-            sec.pack(side="right")
-        pri = tk.Button(btns, text=primary, command=hit, relief="flat",
-                        bg=accent, fg="white", activebackground=accent,
-                        activeforeground="white", font=("Microsoft YaHei UI", 10, "bold"),
-                        cursor="hand2", bd=0, highlightthickness=0, padx=18, pady=8)
-        pri.pack(side="right", padx=(0, 10) if secondary else 0)
-        if secondary:
-            sec.bind("<Enter>", lambda _e: sec.configure(fg=SOFT))
-            sec.bind("<Leave>", lambda _e: sec.configure(fg=MUTED))
-
-        dlg.bind("<Return>", lambda _e: hit())
-        dlg.bind("<Escape>", lambda _e: close())
-        dlg.protocol("WM_DELETE_WINDOW", close)
-        dlg.update_idletasks()
-        x = self.winfo_rootx() + (self.winfo_width() - dlg.winfo_width()) // 2
-        y = self.winfo_rooty() + (self.winfo_height() - dlg.winfo_height()) // 3
-        dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
-        dlg.deiconify()
-        dlg.lift()
-        dlg.focus_force()
-        _paint_titlebar(_hwnd_of(dlg))
-        try:
-            dlg.grab_set()
-        except tk.TclError:
-            pass
+                on_primary=None, accent: str | None = None):
+        """弹窗统一走模块级的 open_dialog（同一种风格）。"""
+        return open_dialog(self, title, body, primary, secondary=secondary,
+                           on_primary=on_primary, accent=accent,
+                           topmost=bool(self._topmost.get()))
 
     def _open_out(self):
         target = self._last_dir or OUT
@@ -723,7 +750,7 @@ class App(tk.Tk):
             target.mkdir(parents=True, exist_ok=True)
             os.startfile(target)                # noqa: S606
         except Exception:
-            messagebox.showinfo("输出目录", str(target))
+            self._dialog("输出目录", str(target), "知道了")
 
 
 if __name__ == "__main__":
@@ -775,13 +802,13 @@ if __name__ == "__main__":
             sys.exit(0)
         try:
             import tkinter as _tk
-            from tkinter import messagebox as _mb
             _r = _tk.Tk()
             _r.withdraw()
             tip = "程序已经在运行了（可能在后台，看看任务栏）。"
             if single_instance.denied:
                 tip = "已经有一个以管理员身份运行的程序了。\n先用那个，或者把它关掉再开这个。"
-            _mb.showinfo("海斗年度报告", tip)
+            _d = open_dialog(_r, "海斗年度报告", tip, "知道了")
+            _r.wait_window(_d)      # 等用户点完再退出
             _r.destroy()
         except Exception:
             pass
