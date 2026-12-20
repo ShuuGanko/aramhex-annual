@@ -414,13 +414,14 @@ class App(tk.Tk):
         self.entry = tk.Entry(e_in, font=("Microsoft YaHei UI", 14), relief="flat",
                               bd=0, highlightthickness=0, bg="#f3f6fd", fg=INK,
                               insertbackground=BLUE, textvariable=self.var)
-        # 右边那个 ▾：点开列出最近生成成功的 ID
-        self.hist_btn = tk.Label(e_in, text="▾", bg="#f3f6fd", fg=FAINT,
-                                 font=("Microsoft YaHei UI", 12), cursor="hand2")
-        self.hist_btn.pack(side="right", padx=(0, 8))
+        # 右边那个 ▾：点开列出最近生成成功的 ID（抗锯齿小箭头图）
+        self._build_chevron_images()
+        self.hist_btn = tk.Label(e_in, image=self._chev["normal"], bg="#f3f6fd",
+                                 bd=0, highlightthickness=0, cursor="hand2")
+        self.hist_btn.pack(side="right", padx=(0, 10), pady=(0, 1))
         self.hist_btn.bind("<Button-1>", lambda _e: self._show_history())
-        self.hist_btn.bind("<Enter>", lambda _e: self.hist_btn.configure(fg=BLUE))
-        self.hist_btn.bind("<Leave>", lambda _e: self.hist_btn.configure(fg=FAINT))
+        self.hist_btn.bind("<Enter>", lambda _e: self.hist_btn.configure(image=self._chev["hover"]))
+        self.hist_btn.bind("<Leave>", lambda _e: self.hist_btn.configure(image=self._chev["normal"]))    # noqa: E501
         self.entry.pack(side="left", fill="x", expand=True, padx=10, pady=7)
         # 占位文字用浮在上面的 Label，不放进 Entry——否则中文输入法组字时清不掉
         self.ghost = tk.Label(e_in, text=PLACEHOLDER, bg="#f3f6fd", fg=FAINT,
@@ -501,6 +502,25 @@ class App(tk.Tk):
     def _style_titlebar(self):
         """把主窗口顶部的系统标题栏/边框染成和窗口同色（Win11）。"""
         _paint_titlebar(_hwnd_of(self))
+
+    def _build_chevron_images(self):
+        """输入框右边的小箭头（正常/悬停两张）。
+
+        用 PIL 4 倍超采样画，Tk 直接用字体的 ▾ 会发虚、也不好调颜色。
+        """
+        from PIL import Image, ImageDraw, ImageTk
+        w, h, k = 12, 8, 4
+        out = {}
+        for name, col in (("normal", (170, 179, 198, 255)), ("hover", (59, 110, 240, 255))):
+            im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            pts = [(2, 2), (6, 6), (10, 2)]
+            d.line([(x * k, y * k) for x, y in pts], fill=col, width=int(1.8 * k))
+            for x, y in pts:                       # 圆头，看起来柔和些
+                r = 0.95 * k
+                d.ellipse([x * k - r, y * k - r, x * k + r, y * k + r], fill=col)
+            out[name] = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS))
+        self._chev = out
 
     def _build_pin_images(self):
         """胶囊开关的两张图（开/关）。
@@ -645,7 +665,11 @@ class App(tk.Tk):
             return []
 
     def _show_history(self):
-        """点输入框右边的 ▾：列出最近生成成功的 ID，点一下就填进去。"""
+        """点输入框右边的箭头：列出最近生成成功的 ID，点一下就填进去。
+
+        白卡片 + 圆角（用 -transparentcolor 把小圆角外的底色变透明），
+        每行右侧一个 ×，点了就从历史里删掉。
+        """
         if getattr(self, "_hist_pop", None) is not None:
             self._close_history()
             return
@@ -653,33 +677,86 @@ class App(tk.Tk):
         if not ids:
             return
 
+        w = self._entry_outer.winfo_width()
+        row_h, head_h, pad_b = 34, 32, 8
+        h = head_h + row_h * len(ids) + pad_b
+        MAGIC = "#ff00ff"                       # 透明色：圆角外面都用它
+
         pop = tk.Toplevel(self)
         pop.overrideredirect(True)
         try:
             pop.attributes("-topmost", bool(self._topmost.get()))
         except tk.TclError:
             pass
-        pop.configure(bg=BORDER)                  # 1 像素细边框
-        inner = tk.Frame(pop, bg=CARD)
-        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        pop.configure(bg=MAGIC)
+        try:
+            pop.attributes("-transparentcolor", MAGIC)
+        except tk.TclError:
+            pop.configure(bg=BORDER)            # 不支持透明色就退回普通矩形
 
-        for text in ids:
-            row = tk.Label(inner, text=text, bg=CARD, fg=INK, anchor="w",
-                           font=("Microsoft YaHei UI", 10), padx=12, pady=7,
-                           cursor="hand2")
-            row.pack(fill="x")
-            row.bind("<Enter>", lambda _e, r=row: r.configure(bg="#eef3fd"))
-            row.bind("<Leave>", lambda _e, r=row: r.configure(bg=CARD))
-            row.bind("<Button-1>", lambda _e, t=text: self._pick_history(t))
+        # 圆角白卡片。注意：不能超采样抗锯齿——边缘混出来的粉色像素
+        # 不会被 -transparentcolor 认出来，会留一圈粉边；1:1 画就只有纯白/纯品红。
+        from PIL import Image, ImageDraw, ImageTk
+        im = Image.new("RGB", (w, h), (255, 0, 255))
+        d = ImageDraw.Draw(im)
+        d.rounded_rectangle([0, 0, w - 1, h - 1], 10,
+                            fill=(255, 255, 255), outline=(226, 233, 246))
+        self._hist_bg = ImageTk.PhotoImage(im)
+        cv = tk.Canvas(pop, width=w, height=h, bg=MAGIC, highlightthickness=0, bd=0)
+        cv.pack()
+        cv.create_image(0, 0, anchor="nw", image=self._hist_bg)
+
+        # 小标题
+        cv.create_text(14, head_h // 2 + 2, anchor="w", text="最近查过的",
+                       fill=FAINT, font=("Microsoft YaHei UI", 9))
+
+        for i, text in enumerate(ids):
+            y = head_h + i * row_h
+            row = tk.Frame(cv, bg=CARD)
+            label = tk.Label(row, text=text, bg=CARD, fg=INK, anchor="w",
+                             font=("Microsoft YaHei UI", 10), padx=14)
+            label.pack(side="left", fill="x", expand=True)
+            xbtn = tk.Label(row, text="×", bg=CARD, fg=FAINT,
+                            font=("Microsoft YaHei UI", 11), width=3)
+            xbtn.pack(side="right", fill="y")
+            cv.create_window(0, y, anchor="nw", window=row, width=w, height=row_h)
+
+            def lighten(_e=None, ws=(row, label, xbtn)):
+                for x in ws:
+                    x.configure(bg="#eef3fd")
+
+            def darken(_e=None, ws=(row, label, xbtn)):
+                for x in ws:
+                    x.configure(bg=CARD)
+
+            for wd in (row, label):
+                wd.bind("<Enter>", lighten)
+                wd.bind("<Leave>", darken)
+                wd.bind("<Button-1>", lambda _e, t=text: self._pick_history(t))
+            xbtn.bind("<Enter>", lambda _e, b=xbtn: b.configure(fg=RED))
+            xbtn.bind("<Leave>", lambda _e, b=xbtn: b.configure(fg=FAINT))
+            xbtn.bind("<Button-1>", lambda _e, t=text: self._delete_history(t))
 
         self._hist_pop = pop
         self._hist_opened_at = time.time()
         pop.update_idletasks()
         x = self._entry_outer.winfo_rootx()
         y = self._entry_outer.winfo_rooty() + self._entry_outer.winfo_height() + 4
-        pop.geometry(f"{self._entry_outer.winfo_width()}x{pop.winfo_reqheight()}+{x}+{y}")
+        pop.geometry(f"{w}x{h}+{x}+{y}")
         pop.deiconify()
         pop.bind("<FocusOut>", lambda _e: self._close_history())
+
+    def _delete_history(self, text: str):
+        """把某条从历史里删掉（只删列表记录，不动 picture 里的旧报告）。"""
+        pref = _load_prefs()
+        recent = [x for x in (pref.get("recent") or []) if x != text]
+        pref["recent"] = recent
+        if pref.get("last_id") == text:          # 下次打开也不再自动填它
+            pref["last_id"] = recent[0] if recent else ""
+        _save_prefs(pref)
+        self._close_history()
+        if recent:
+            self.after(30, self._show_history)
 
     def _hist_click_outside(self, _e=None):
         # 弹出那一下会立刻触发根窗口的点击事件，忽略它（不然一闪就没）
