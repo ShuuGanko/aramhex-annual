@@ -1831,7 +1831,7 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
             "可能是：\n"
             "· 程序放在没有写入权限的位置（如 C:\\Program Files）\n"
             "· 磁盘满了或路径太长\n\n"
-            "建议把整个文件夹解压到桌面或 D 盘再试。") from e
+            "建议把整个文件夹解压到桌面或 D 盘再试。", code="E15") from e
 
     def tick(pct: int, label: str = "") -> None:
         if progress:
@@ -1862,10 +1862,11 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
             # 一条对局都没返回：不是「没打海斗」，是根本没取到这个账号的战绩
             raise R.LcuError(
                 "没取到这个号的战绩（扫了 0 局）。\n"
-                "等半分钟或重开客户端再试；还不行把 ID 发出来。")
+                "等半分钟或重开客户端再试；还不行把 ID 发出来。", code="E12")
         raise R.LcuError(
             f"扫了 {scanned} 局，里面没有海克斯大乱斗。\n"
-            "（只算最近 1000 局里的海斗；打的是大乱斗/排位的话就是这样）")
+            "（只算最近 1000 局里的海斗；打的是大乱斗/排位的话就是这样）",
+            code="E13")
     agg = R.aggregate(details, puuid)
     data = gen.AramData(HERE / "data", HERE / "assets")
     card = R.build_card(agg, who, known_items=set(data._item_icons))
@@ -1920,7 +1921,7 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
             raise R.LcuError(
                 f"图片存不进去：{path.name}\n\n"
                 "可能是磁盘满了、或目录没有写入权限。\n"
-                f"（{e}）") from e
+                f"（{e}）", code="E16") from e
         files.append(path)
         log(f"  {i:02d}/{total} {name}")
         tick(62 + 34 * i / total, f"{i}/{total} {name}")

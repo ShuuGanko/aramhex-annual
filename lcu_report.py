@@ -87,7 +87,42 @@ LOCKFILE_CANDIDATES = [
 
 
 class LcuError(RuntimeError):
-    """连不上客户端 / 拿不到数据。GUI 和命令行都当普通错误处理。"""
+    """连不上客户端 / 拿不到数据。GUI 和命令行都当普通错误处理。
+
+    code：错误码（E01~E99）。用户只要报「E12」，就知道是哪个分支。
+    """
+
+    def __init__(self, message: str = "", code: str = "E99"):
+        super().__init__(message)
+        self.code = code
+
+
+def _verr(code: str, message: str) -> ValueError:
+    """带错误码的 ValueError（值不对、ID 查不到这类）。"""
+    e = ValueError(message)
+    e.code = code
+    return e
+
+
+def env_summary() -> str:
+    """诊断用的一行环境信息：系统 / 代理 / 客户端 / 凭证。"""
+    parts = []
+    try:
+        v = sys.getwindowsversion()
+        parts.append(f"Win{v.major}.{v.build}")
+    except Exception:
+        pass
+    try:
+        px = urllib.request.getproxies()
+        parts.append("代理 开" if px.get("http") or px.get("https") else "代理 无")
+    except Exception:
+        pass
+    try:
+        parts.append("客户端 " + ("开" if client_running() else "关"))
+        parts.append("凭证 " + ("有效" if token_seconds_left() > 0 else "无"))
+    except Exception:
+        pass
+    return " · ".join(parts)
 
 
 # ---------------------------------------------------------------- LCU
@@ -302,7 +337,8 @@ def entitlements_token(lcu: "Lcu | None") -> str:
         return tok
     raise LcuError(
         "没有可用的登录凭证。\n"
-        "请先打开英雄联盟客户端（WeGame）并登录一次（之后关掉客户端也能再查一阵）。")
+        "请先打开英雄联盟客户端（WeGame）并登录一次（之后关掉客户端也能再查一阵）。",
+        code="E08")
 
 
 def _pid_alive(pid) -> bool:
@@ -382,7 +418,8 @@ def connect(explicit: str | None = None) -> Lcu:
     except ValueError as e:
         raise LcuError(
             "没找到正在运行的英雄联盟客户端。\n"
-            "请先打开 WeGame 并登录，等客户端完全启动（看到大厅界面）后再试。") from e
+            "请先打开 WeGame 并登录，等客户端完全启动（看到大厅界面）后再试。",
+            code="E04") from e
 
 
 def current_summoner(lcu: Lcu) -> dict:
@@ -420,28 +457,28 @@ def resolve_riot_id(lcu: "Lcu | None", riot_id: str) -> dict:
     s = normalize_riot_id(riot_id)
     name, sep, tag = s.rpartition("#")
     if not sep or not name.strip() or not tag.strip():
-        raise ValueError("请填「名字#编号」，例如：秋雨雁行#32682")
+        raise _verr("E02", "请填「名字#编号」，例如：秋雨雁行#32682")
     key = f"{name.strip()}#{tag.strip()}"
 
     if lcu is None:
         cached = _load_aliases().get(key.lower())
         if cached and cached.get("puuid"):
             return dict(cached)
-        raise ValueError(
-            f"客户端没开，查不了新 ID：{name}#{tag}\n"
-            "之前查过的 ID 可以直接查；新 ID 要先开一次客户端。")
+        raise _verr("E05",
+                     f"客户端没开，查不了新 ID：{name}#{tag}\n"
+                     "之前查过的 ID 可以直接查；新 ID 要先开一次客户端。")
 
     q = urllib.parse.urlencode({"gameName": name.strip(), "tagLine": tag.strip()})
     try:
         d = lcu.get(f"/lol-summoner/v1/alias/lookup?{q}") or {}
     except Exception as e:
         # 这里失败不一定是 ID 错：更可能是连不上客户端（如开了代理/加速器时本机会被带偏）
-        raise ValueError(
-            f"跟客户端通信失败，没法核对这个 ID：{name}#{tag}\n"
-            f"（{e}）\n"
-            "等几秒 / 重启客户端再试；开了加速器或代理就先关掉。") from e
+        raise _verr("E06",
+                     f"跟客户端通信失败，没法核对这个 ID：{name}#{tag}\n"
+                     f"（{e}）\n"
+                     "等几秒 / 重启客户端再试；开了加速器或代理就先关掉。") from e
     if not d.get("puuid"):
-        raise ValueError(f"查不到这个 ID：{name}#{tag}")
+        raise _verr("E07", f"查不到这个 ID：{name}#{tag}")
     who = {"game_name": _INVISIBLE.sub("", d.get("gameName") or name.strip()).strip(),
            "tag": (d.get("tagLine") or tag.strip()).strip(),
            "puuid": d["puuid"], "level": d.get("summonerLevel"), "icon": d.get("profileIconId")}
@@ -527,7 +564,8 @@ def sgp_probe(lcu: "Lcu | None", puuid: str, on_try=None) -> tuple[str, str]:
             last = f"{base} → {type(e).__name__}"
     raise LcuError(
         f"连不上国服的战绩服务器（{last}）。\n"
-        "检查一下网络；开着加速器 / 代理的话换个模式或先关掉再试。")
+        "检查一下网络；开着加速器 / 代理的话换个模式或先关掉再试。",
+        code="E09")
 
 
 def sgp_find_base(token: str, puuid: str, on_try=None) -> str:
@@ -585,8 +623,9 @@ def sgp_page(base: str, token: str, puuid: str, start: int, count: int = 100) ->
             # 断网 / 代理 / DNS 故障：这一页直接失败，由调用方决定怎么办
             raise LcuError(
                 "连不上战绩服务器。\n"
-                "检查网络；开着加速器 / 代理的话换个模式再试。") from e
-    raise LcuError(f"战绩服务器一直不响应（{last}），过几分钟再跑")
+                "检查网络；开着加速器 / 代理的话换个模式再试。",
+                code="E10") from e
+    raise LcuError(f"战绩服务器一直不响应（{last}），过几分钟再跑", code="E11")
 
 
 def _to_detail(game: dict) -> dict:
@@ -972,7 +1011,7 @@ def aggregate(details: list[dict], puuid: str) -> dict:
     solo_rows = [r for r in rows if not r["party"]]
     n = len(rows)
     if not n:
-        raise LcuError("这些对局里没有你的记录，检查账号是否匹配。")
+        raise LcuError("这些对局里没有你的记录，检查账号是否匹配。", code="E14")
 
     wins = sum(r["win"] for r in rows)
     secs = sum(r["duration"] for r in rows)

@@ -648,7 +648,11 @@ class App(tk.Tk):
             if th is not None and not th.is_alive() and self._q.empty():
                 # 线程没了、队列也空了，说明它连异常都没抛出来。
                 # 不能让界面永远卡着——直接当成失败恢复。
-                self._q.put(("error", "后台任务意外结束（客户端可能在重启）。请重新点一次生成。"))
+                self._diag_text = (f"{APP_TITLE} {APP_VERSION or '?'} · E17\n"
+                                   f"ID: {self._riot_id()}\n"
+                                   f"{R.env_summary()}\n"
+                                   "后台任务线程意外结束")
+                self._q.put(("error", ("E17", "后台任务意外结束（客户端可能在重启）。请重新点一次生成。")))
             sec = time.time() - self._t_start
             if sec >= 3:
                 if self._marquee:
@@ -873,6 +877,29 @@ class App(tk.Tk):
         except BaseException as e:              # noqa: BLE001
             # 必须是 BaseException：SystemExit 等不属于 Exception，
             # 漏掉的话线程会静默死掉，界面永远停在「生成中」。
+            code = getattr(e, "code", "E99")
+            msg = str(e).strip() or f"{type(e).__name__}（已记录到日志）"
+            where = ""
+            try:
+                frames = traceback.extract_tb(e.__traceback__)
+                where = " → ".join(f"{Path(f.filename).name}:{f.lineno}"
+                                    for f in frames[-4:])
+            except Exception:
+                pass
+
+            # 给用户的「复制错误信息」文本：版本/错误码/ID/环境/位置/过程日志
+            # —— 发到评论区或私信，作者拿这一段就能定位。
+            parts = [f"{APP_TITLE} {APP_VERSION or '?'} · {code}",
+                     f"ID: {riot_id}",
+                     R.env_summary()]
+            if where:
+                parts.append(f"位置: {where}")
+            parts.append("错误: " + msg.replace("\n", " / "))
+            if logs:
+                parts.append("-- 过程 --")
+                parts.extend(logs[-30:])
+            self._diag_text = "\n".join(x for x in parts if x)
+
             # 写一份详细日志，用户反馈时直接发这个文件就够了
             log_path = ""
             try:
@@ -880,7 +907,9 @@ class App(tk.Tk):
                 logf.parent.mkdir(parents=True, exist_ok=True)
                 with open(logf, "a", encoding="utf-8") as fh:
                     fh.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} =====\n")
+                    fh.write(f"版本: {APP_VERSION or '?'} · {R.env_summary()}\n")
                     fh.write(f"ID: {riot_id}\n")
+                    fh.write(f"错误码: {code}  位置: {where}\n")
                     fh.write(f"{type(e).__name__}: {e}\n")
                     fh.write(traceback.format_exc())
                     if logs:
@@ -890,8 +919,7 @@ class App(tk.Tk):
                 self._log_path = log_path
             except Exception:
                 self._log_path = ""
-            msg = str(e).strip() or f"{type(e).__name__}（已记录到日志）"
-            self._q.put(("error", msg))
+            self._q.put(("error", (code, msg)))
 
     def _finish(self, ok: bool, payload):
         self._busy = False
@@ -924,12 +952,27 @@ class App(tk.Tk):
             self._dialog("生成成功", f"报告已生成到：\n\n{self._last_dir}\n\n现在打开文件夹？",
                          "打开文件夹", secondary="关闭", on_primary=self._open_out)
         else:
-            # 弹窗里只留「错在哪 + 怎么试」，要简短——方便用户直接丢评论区。
-            # 长解释看 error.log（里面带过程日志）。
-            body = str(payload).strip()
-            if getattr(self, "_log_path", ""):
-                body += "\n\n详细日志：error.log"
-            self._dialog("生成失败", body, "知道了", accent=RED)
+            # 弹窗里只留「错在哪 + 错误码」，要简短——方便用户直接丢评论区。
+            # 点「复制错误信息」会拷一段完整诊断文本（含环境/位置/过程日志）。
+            if isinstance(payload, tuple) and len(payload) == 2:
+                code, text = payload
+            else:
+                code, text = "E99", str(payload)
+            body = (f"{str(text).strip()}\n\n"
+                    f"错误码 {code} · v{APP_VERSION.lstrip('v') if APP_VERSION else '?'}")
+            self._dialog("生成失败", body, "知道了", secondary="复制错误信息",
+                         on_secondary=self._copy_diag, accent=RED)
+
+    def _copy_diag(self):
+        """把诊断信息拷到剪贴板（用户直接粘贴发出来就行）。"""
+        text = getattr(self, "_diag_text", "") or ""
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update_idletasks()
+        except tk.TclError:
+            pass
+        self._dialog("已复制", "错误信息已复制到剪贴板，直接粘贴发出来就行。", "好的")
 
     def _dialog(self, title: str, body: str, primary: str, secondary: str = "",
                 on_primary=None, accent: str | None = None, on_secondary=None):
