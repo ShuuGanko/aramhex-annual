@@ -840,6 +840,13 @@ class App(tk.Tk):
         def prog(pct, label=""):
             self._q.put(("progress", (pct, label)))
 
+        # 过程日志：平时不显示，只在失败时一并写进 error.log，
+        # 这样用户发回来的日志里能看到到底卡在哪一步（哪个大区节点、扫到几局…）
+        logs: list = []
+
+        def logline(s):
+            logs.append(str(s))
+
         try:
             prog(2, "正在连接客户端…（客户端刚重启过的话要重新读一次端口）")
             lcu = R.connect()
@@ -853,7 +860,7 @@ class App(tk.Tk):
             who = R.resolve_riot_id(lcu, riot_id)
             prog(10, f"已找到 {who['game_name']}#{who['tag']}，开始读取战绩")
             out, total = P.build(who["puuid"], who, out=OUT,
-                                 log=lambda s: None, progress=prog)
+                                 log=logline, progress=prog)
             try:                      # 记住这次查的 ID，下次打开直接填上
                 pref = _load_prefs()
                 pref["last_id"] = riot_id
@@ -876,6 +883,9 @@ class App(tk.Tk):
                     fh.write(f"ID: {riot_id}\n")
                     fh.write(f"{type(e).__name__}: {e}\n")
                     fh.write(traceback.format_exc())
+                    if logs:
+                        fh.write("--- 过程日志 ---\n")
+                        fh.write("\n".join(logs[-200:]) + "\n")
                 log_path = str(logf)
                 self._log_path = log_path
             except Exception:
@@ -914,12 +924,11 @@ class App(tk.Tk):
             self._dialog("生成成功", f"报告已生成到：\n\n{self._last_dir}\n\n现在打开文件夹？",
                          "打开文件夹", secondary="关闭", on_primary=self._open_out)
         else:
-            body = (f"{payload}\n\n"
-                    "其他常见原因：\n"
-                    "· 这个 ID 近期没打过海斗\n"
-                    "· 网络连不上（可以去官网或看下代理）")
+            # 弹窗里只留「错在哪 + 怎么试」，要简短——方便用户直接丢评论区。
+            # 长解释看 error.log（里面带过程日志）。
+            body = str(payload).strip()
             if getattr(self, "_log_path", ""):
-                body += f"\n\n详细日志：{self._log_path}\n反馈时把这个文件发给我就行。"
+                body += "\n\n详细日志：error.log"
             self._dialog("生成失败", body, "知道了", accent=RED)
 
     def _dialog(self, title: str, body: str, primary: str, secondary: str = "",

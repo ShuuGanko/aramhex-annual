@@ -428,9 +428,8 @@ def resolve_riot_id(lcu: "Lcu | None", riot_id: str) -> dict:
         if cached and cached.get("puuid"):
             return dict(cached)
         raise ValueError(
-            f"客户端没开，查不了新的 ID：{name}#{tag}\n\n"
-            "· 之前开客户端查过的 ID 还能直接查（缓存的）\n"
-            "· 新 ID 要先打开 WeGame 登录一次")
+            f"客户端没开，查不了新 ID：{name}#{tag}\n"
+            "之前查过的 ID 可以直接查；新 ID 要先开一次客户端。")
 
     q = urllib.parse.urlencode({"gameName": name.strip(), "tagLine": tag.strip()})
     try:
@@ -438,11 +437,9 @@ def resolve_riot_id(lcu: "Lcu | None", riot_id: str) -> dict:
     except Exception as e:
         # 这里失败不一定是 ID 错：更可能是连不上客户端（如开了代理/加速器时本机会被带偏）
         raise ValueError(
-            f"跟客户端通信失败，没法核对这个 ID：{name}#{tag}\n\n"
-            f"（{e}）\n\n"
-            "· 客户端刚登录完的话，等几秒再试\n"
-            "· 一直超时的话，重启一次客户端；开了加速器/代理的话先关掉或\n"
-            "  换成全局模式再试") from e
+            f"跟客户端通信失败，没法核对这个 ID：{name}#{tag}\n"
+            f"（{e}）\n"
+            "等几秒 / 重启客户端再试；开了加速器或代理就先关掉。") from e
     if not d.get("puuid"):
         raise ValueError(f"查不到这个 ID：{name}#{tag}")
     who = {"game_name": _INVISIBLE.sub("", d.get("gameName") or name.strip()).strip(),
@@ -529,12 +526,8 @@ def sgp_probe(lcu: "Lcu | None", puuid: str, on_try=None) -> tuple[str, str]:
         except Exception as e:
             last = f"{base} → {type(e).__name__}"
     raise LcuError(
-        "连不上国服的战绩服务器。\n\n"
-        f"（最后一次：{last}）\n"
-        "· 先确认电脑能正常上网\n"
-        "· 如果开着加速器 / 代理（香港、海外玩家常见），试试把它切成\n"
-        "  全局模式，或者反过来先关掉再试\n"
-        "· 公司/学校网络可能拦了这些端口，换手机热点试试")
+        f"连不上国服的战绩服务器（{last}）。\n"
+        "检查一下网络；开着加速器 / 代理的话换个模式或先关掉再试。")
 
 
 def sgp_find_base(token: str, puuid: str, on_try=None) -> str:
@@ -546,6 +539,7 @@ def sgp_find_base(token: str, puuid: str, on_try=None) -> str:
     """
     fallback = ""
     for i, base in enumerate(SGP_SERVERS, 1):
+        host = base.split("//")[1].split(":")[0]
         if on_try:
             try:
                 on_try(i, len(SGP_SERVERS))
@@ -557,15 +551,18 @@ def sgp_find_base(token: str, puuid: str, on_try=None) -> str:
         try:
             with _sgp_open(req, timeout=8) as r:
                 if r.status != 200:
+                    _log(f"找大区 {host}：HTTP {r.status}")
                     continue
                 games = (json.loads(r.read() or b"{}") or {}).get("games") or []
                 if games:
-                    host = base.split("//")[1].split(":")[0]
-                    _log(f"数据在 {host}")
+                    _log(f"数据在 {host}（{len(games)} 局）")
                     return base
+                _log(f"找大区 {host}：空")
                 fallback = fallback or base
-        except Exception:
+        except Exception as e:
+            _log(f"找大区 {host}：{type(e).__name__}")
             continue
+    _log("7 个节点都没查到战绩 —— 这个账号的数据可能不在我们知道的节点上")
     return fallback
 
 
@@ -587,9 +584,8 @@ def sgp_page(base: str, token: str, puuid: str, start: int, count: int = 100) ->
         except (urllib.error.URLError, OSError) as e:
             # 断网 / 代理 / DNS 故障：这一页直接失败，由调用方决定怎么办
             raise LcuError(
-                "连不上战绩服务器。\n\n"
-                "检查下网络再试。如果开着加速器 / 代理（香港、海外玩家常见），\n"
-                "可以在全局模式和直连之间换一下。") from e
+                "连不上战绩服务器。\n"
+                "检查网络；开着加速器 / 代理的话换个模式再试。") from e
     raise LcuError(f"战绩服务器一直不响应（{last}），过几分钟再跑")
 
 
@@ -646,15 +642,21 @@ def fetch_sgp(lcu: Lcu, puuid: str, *, days: int | None, max_games: int,
         if age < 3600:
             try:
                 blob = json.loads(cache.read_text(encoding="utf-8"))
-                _log(f"用缓存：{len(blob['games'])} 局（{age/60:.0f} 分钟前），加 --refresh 重新拉")
-                return blob["games"], blob.get("base", ""), blob.get("scanned", 0)
+                cached = blob.get("games") or []
+                if cached:
+                    _log(f"用缓存：{len(cached)} 局（{age/60:.0f} 分钟前），加 --refresh 重新拉")
+                    return cached, blob.get("base", ""), blob.get("scanned", 0)
+                # 0 局的缓存不能信：可能是上次偶然失败（节点抽风/刚登录数据没加载完），
+                # 如果直接用，接下来 1 小时每次重试都是 0 局——
+                # “大号死活不行、小号却正常”很可能就是这么来的。
+                _log("缓存里是 0 局（上次可能偶然失败），重新拉一次…")
             except (ValueError, KeyError):
                 # 缓存写坏了（并发/断电/磁盘满）：删掉重新拉，不让用户卡在这
                 _log("缓存文件损坏，重新拉…")
-                try:
-                    cache.unlink()
-                except OSError:
-                    pass
+            try:
+                cache.unlink()
+            except OSError:
+                pass
 
     stage("正在连接战绩服务器…")
     base, token = sgp_probe(lcu, puuid, on_try=lambda i, n: stage(f"连接战绩服务器 {i}/{n}…"))
@@ -714,6 +716,16 @@ def fetch_sgp(lcu: Lcu, puuid: str, *, days: int | None, max_games: int,
     if not out and days:
         _log(f"最近 {days} 天没扫到海斗，放宽到全部 {SGP_WINDOW} 局再试…")
         out, total_scanned = crawl(None)
+
+    if not out:
+        # 一局都没扫到：不写缓存（并把旧的 0 局缓存清掉）。
+        # 不然下次重试还读回这个 0，变成「怎么试都不行」。
+        _log("这次一局都没扫到，不写缓存（下次会重新向服务器要）")
+        try:
+            cache.unlink()
+        except OSError:
+            pass
+        return out, base, total_scanned
 
     cache.parent.mkdir(parents=True, exist_ok=True)
     # 原子写入：先写 .tmp 再替换，避免并发/中途退出留下半个文件

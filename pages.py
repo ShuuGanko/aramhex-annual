@@ -1858,12 +1858,14 @@ def build(puuid: str, who: dict, out: Path | None = None, width: int = W, limit:
     tick(58, "汇总数据")
     details = [R._to_detail(g) for g in games]
     if not details:
+        if scanned == 0:
+            # 一条对局都没返回：不是「没打海斗」，是根本没取到这个账号的战绩
+            raise R.LcuError(
+                "没取到这个号的战绩（扫了 0 局）。\n"
+                "等半分钟或重开客户端再试；还不行把 ID 发出来。")
         raise R.LcuError(
-            f"扫了 {scanned} 局，没找到海克斯大乱斗。\n\n"
-            "可能是：\n"
-            "· 这个账号最近没打过海斗（只统计客户端给的最近 1000 局）\n"
-            "· 打的是极地大乱斗/匹配/排位，不是「海克斯大乱斗」\n"
-            "· 客户端刚重启过，数据没加载完（重开客户端再试）")
+            f"扫了 {scanned} 局，里面没有海克斯大乱斗。\n"
+            "（只算最近 1000 局里的海斗；打的是大乱斗/排位的话就是这样）")
     agg = R.aggregate(details, puuid)
     data = gen.AramData(HERE / "data", HERE / "assets")
     card = R.build_card(agg, who, known_items=set(data._item_icons))
